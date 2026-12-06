@@ -1,0 +1,24 @@
+# Python environment
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Testing cache and reports
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Google OAuth credentials
+credentials.json
+token.json
+
+# Downloaded attachments
+downloads/
+
+# Environment variables
+.env
+.env.*
