@@ -47,6 +47,8 @@ from auth.oauth_provider import (
     postgres_store,
 )
 
+from services.get_services import get_services
+
 def _gmail_url(thread_id: str | None) -> str | None:
     """Build a Gmail conversation link from the returned thread ID."""
 
@@ -131,24 +133,13 @@ mcp = FastMCP(
     mask_error_details=True,
 )
 
-# # --------------------------------------------------
-# # AUTHENTICATED SERVICE
-# # --------------------------------------------------
-# removed not needed
-
-# @lru_cache(maxsize=1)
-# def get_service():
-#     """Create the Gmail API service once and reuse it."""
-#     return get_gmail_service()
-
-
 # --------------------------------------------------
 # TOOL 1: SEARCH EMAILS
 # --------------------------------------------------
 
 
 @mcp.tool()
-def search_emails(
+async def search_emails(
     sender: Annotated[
         str | None,
         Field(default=None, description="Optional sender email or display name."),
@@ -272,127 +263,132 @@ def search_emails(
             }
         )
 
-        service = get_service()
+        async with get_services() as service:
 
-        result = search_service.search_emails(
-            service=service,
-            sender=params.sender,
-            recipient=params.recipient,
-            subject=params.subject,
-            keyword=params.keyword,
-            date_filters=(
-                {
-                    "after": (
-                        params.start_date.isoformat() if params.start_date else None
-                    ),
-                    "before": params.end_date.isoformat() if params.end_date else None,
-                }
-                if params.start_date or params.end_date
-                else None
-            ),
-            time_filters=(
-                {
-                    "date": params.time_date.isoformat(),
-                    "start_time": params.start_time.strftime("%H:%M"),
-                    "end_time": params.end_time.strftime("%H:%M"),
-                }
-                if params.time_date is not None
-                else None
-            ),
-            attachment_filters={
-                "hasAttachment": params.has_attachment,
-                "isUnread": params.is_unread,
-            },
-            max_results=params.max_results,
-            page_token=params.page_token,
-        )
-
-        parsed_messages = []
-
-        inspect_attachments = params.has_attachment is True
-        message_format = "full" if inspect_attachments else "metadata"
-
-        for reference in result.get("messages", []):
-            message_id = reference.get("id")
-            if not message_id:
-                continue
-
-            raw_message = gmail_api.get_message(
-                service,
-                message_id,
-                format=message_format,
+            result = await search_service.search_emails(
+                service=service,
+                sender=params.sender,
+                recipient=params.recipient,
+                subject=params.subject,
+                keyword=params.keyword,
+                date_filters=(
+                    {
+                        "after": (
+                            params.start_date.isoformat()
+                            if params.start_date else None
+                        ),
+                        "before": (
+                            params.end_date.isoformat()
+                            if params.end_date else None
+                        ),
+                    }
+                    if params.start_date or params.end_date
+                    else None
+                ),
+                time_filters=(
+                    {
+                        "date": params.time_date.isoformat(),
+                        "start_time": params.start_time.strftime("%H:%M"),
+                        "end_time": params.end_time.strftime("%H:%M"),
+                    }
+                    if params.time_date is not None
+                    else None
+                ),
+                attachment_filters={
+                    "hasAttachment": params.has_attachment,
+                    "isUnread": params.is_unread,
+                },
+                max_results=params.max_results,
+                page_token=params.page_token,
             )
 
-            headers = email_parser.get_headers(raw_message.get("payload", {}))
 
-            attachment_items = (
-                email_parser.attachments(raw_message.get("payload", {}))
-                if inspect_attachments
-                else []
-            )
+            parsed_messages = []
 
-            if inspect_attachments:
-                attachment_count = len(attachment_items)
-                has_attachments = attachment_count > 0
-            elif params.has_attachment is False:
-                attachment_count = 0
-                has_attachments = False
-            else:
-                attachment_count = None
-                has_attachments = None
+            inspect_attachments = params.has_attachment is True
+            message_format = "full" if inspect_attachments else "metadata"
 
-            thread_id = raw_message.get("threadId")
-            internal_date_ms = int(raw_message.get("internalDate") or 0)
+            for reference in result.get("messages", []):
+                message_id = reference.get("id")
+                if not message_id:
+                    continue
 
-            received_at = None
-            if internal_date_ms:
-                received_at = (
-                    datetime.fromtimestamp(
-                        internal_date_ms / 1000,
-                        tz=UTC,
-                    )
-                    .astimezone()
-                    .isoformat()
+                raw_message = gmail_api.get_message(
+                    service,
+                    message_id,
+                    format=message_format,
                 )
 
-            parsed_messages.append(
-                {
-                    "message_id": raw_message.get("id"),
-                    "thread_id": thread_id,
-                    "from": headers.get("from"),
-                    "to": headers.get("to"),
-                    "subject": headers.get("subject"),
-                    "date": headers.get("date"),
-                    "received_at": received_at,
-                    "gmail_url": _gmail_url(thread_id),
-                    "snippet": raw_message.get("snippet", ""),
-                    "has_attachments": has_attachments,
-                    "attachment_count": attachment_count,
-                    "attachment_metadata_checked": inspect_attachments,
-                    "labels": raw_message.get("labelIds", []),
-                    "content_is_untrusted": True,
-                    "_internal_date_ms": internal_date_ms,
-                }
+                headers = email_parser.get_headers(raw_message.get("payload", {}))
+
+                attachment_items = (
+                    email_parser.attachments(raw_message.get("payload", {}))
+                    if inspect_attachments
+                    else []
+                )
+
+                if inspect_attachments:
+                    attachment_count = len(attachment_items)
+                    has_attachments = attachment_count > 0
+                elif params.has_attachment is False:
+                    attachment_count = 0
+                    has_attachments = False
+                else:
+                    attachment_count = None
+                    has_attachments = None
+
+                thread_id = raw_message.get("threadId")
+                internal_date_ms = int(raw_message.get("internalDate") or 0)
+
+                received_at = None
+                if internal_date_ms:
+                    received_at = (
+                        datetime.fromtimestamp(
+                            internal_date_ms / 1000,
+                            tz=UTC,
+                        )
+                        .astimezone()
+                        .isoformat()
+                    )
+
+                parsed_messages.append(
+                    {
+                        "message_id": raw_message.get("id"),
+                        "thread_id": thread_id,
+                        "from": headers.get("from"),
+                        "to": headers.get("to"),
+                        "subject": headers.get("subject"),
+                        "date": headers.get("date"),
+                        "received_at": received_at,
+                        "gmail_url": _gmail_url(thread_id),
+                        "snippet": raw_message.get("snippet", ""),
+                        "has_attachments": has_attachments,
+                        "attachment_count": attachment_count,
+                        "attachment_metadata_checked": inspect_attachments,
+                        "labels": raw_message.get("labelIds", []),
+                        "content_is_untrusted": True,
+                        "_internal_date_ms": internal_date_ms,
+                    }
+                )
+
+            parsed_messages.sort(
+                key=lambda email: email.get("_internal_date_ms", 0),
+                reverse=True,
             )
 
-        parsed_messages.sort(
-            key=lambda email: email.get("_internal_date_ms", 0),
-            reverse=True,
-        )
+            for email in parsed_messages:
+                email.pop("_internal_date_ms", None)
 
-        for email in parsed_messages:
-            email.pop("_internal_date_ms", None)
-
-        return {
-            "ok": True,
-            "query": result.get("query", ""),
-            "timezone": result.get("timezone"),
-            "result_size_estimate": result.get("result_size_estimate", 0),
-            "returned_count": len(parsed_messages),
-            "next_page_token": result.get("next_page_token"),
-            "content_warning": UNTRUSTED_CONTENT_WARNING,
-            "emails": parsed_messages,
-        }
+            return {
+                "ok": True,
+                "query": result.get("query", ""),
+                "timezone": result.get("timezone"),
+                "result_size_estimate": result.get("result_size_estimate", 0),
+                "returned_count": len(parsed_messages),
+                "next_page_token": result.get("next_page_token"),
+                "content_warning": UNTRUSTED_CONTENT_WARNING,
+                "emails": parsed_messages,
+            }
 
     except Exception as exc:
         return _error_result(exc, tool_name="search_emails")
@@ -404,7 +400,7 @@ def search_emails(
 
 
 @mcp.tool()
-def get_email_details(
+async def get_email_details(
     message_id: Annotated[
         str,
         Field(
@@ -459,28 +455,28 @@ def get_email_details(
     try:
         params = GetEmailDetailsInput.model_validate({"message_id": message_id})
 
-        service = get_service()
+        async with await get_services() as service:
 
-        raw_message = gmail_api.get_message(
-            service,
-            params.message_id,
-            format="full",
-        )
+            raw_message = gmail_api.get_message(
+                service,
+                params.message_id,
+                format="full",
+            )
 
-        parsed = email_parser.parse_message(
-            raw_message,
-            max_body_bytes=max_body_bytes,
-        )
+            parsed = email_parser.parse_message(
+                raw_message,
+                max_body_bytes=max_body_bytes,
+            )
 
-        parsed["message_id"] = raw_message.get("id")
-        parsed["thread_id"] = raw_message.get("threadId")
+            parsed["message_id"] = raw_message.get("id")
+            parsed["thread_id"] = raw_message.get("threadId")
 
-        return {
-            "ok": True,
-            "email": parsed,
-            "gmail_url": _gmail_url(raw_message.get("threadId")),
-            "content_warning": UNTRUSTED_CONTENT_WARNING,
-        }
+            return {
+                "ok": True,
+                "email": parsed,
+                "gmail_url": _gmail_url(raw_message.get("threadId")),
+                "content_warning": UNTRUSTED_CONTENT_WARNING,
+            }
 
     except Exception as exc:
         return _error_result(
@@ -495,7 +491,7 @@ def get_email_details(
 
 
 @mcp.tool()
-def get_email_conversation(
+async def get_email_conversation(
     thread_id: Annotated[
         str,
         Field(
@@ -555,101 +551,101 @@ def get_email_conversation(
             }
         )
 
-        service = get_service()
+        async with await get_services() as service:
 
-        raw_thread = gmail_api.get_thread(
-            service,
-            params.thread_id,
-            format="minimal",
-        )
-
-        all_message_references = raw_thread.get("messages", [])
-
-        total_message_count = len(all_message_references)
-
-        # Select the latest N messages.
-        selected_references = all_message_references[-params.max_messages :]
-
-        remaining_body_bytes = MAX_THREAD_BODY_BYTES
-        parsed_messages = []
-
-        # Process selected messages while respecting the aggregate body limit.
-        for reference in reversed(selected_references):
-
-            message_id = reference.get("id")
-
-            if not message_id:
-                continue
-
-            if remaining_body_bytes > 0:
-
-                raw_message = gmail_api.get_message(
-                    service,
-                    message_id,
-                    format="full",
-                )
-
-                parsed = email_parser.parse_message(
-                    raw_message,
-                    max_body_bytes=min(
-                        MAX_EMAIL_BODY_BYTES,
-                        remaining_body_bytes,
-                    ),
-                )
-
-            else:
-
-                raw_message = gmail_api.get_message(
-                    service,
-                    message_id,
-                    format="metadata",
-                )
-
-                parsed = email_parser.parse_message(
-                    raw_message,
-                    max_body_bytes=0,
-                )
-
-                parsed["body"] = ""
-                parsed["body_bytes"] = 0
-                parsed["body_truncated"] = True
-
-            parsed["message_id"] = raw_message.get("id")
-            parsed["thread_id"] = raw_message.get("threadId")
-
-            remaining_body_bytes = max(
-                0,
-                remaining_body_bytes - parsed["body_bytes"],
+            raw_thread = gmail_api.get_thread(
+                service,
+                params.thread_id,
+                format="minimal",
             )
 
-            parsed_messages.append(parsed)
+            all_message_references = raw_thread.get("messages", [])
 
-        # Restore chronological order.
-        parsed_messages.reverse()
+            total_message_count = len(all_message_references)
 
-        body_truncated = any(message["body_truncated"] for message in parsed_messages)
+            # Select the latest N messages.
+            selected_references = all_message_references[-params.max_messages :]
 
-        messages_truncated = total_message_count > len(selected_references)
+            remaining_body_bytes = MAX_THREAD_BODY_BYTES
+            parsed_messages = []
 
-        resolved_thread_id = raw_thread.get(
-            "id",
-            params.thread_id,
-        )
+            # Process selected messages while respecting the aggregate body limit.
+            for reference in reversed(selected_references):
 
-        return {
-            "ok": True,
-            "gmail_url": _gmail_url(resolved_thread_id),
-            "conversation": {
-                "thread_id": resolved_thread_id,
-                "message_count": total_message_count,
-                "returned_count": len(parsed_messages),
-                "messages_truncated": messages_truncated,
-                "body_truncated": body_truncated,
-                "truncated": (messages_truncated or body_truncated),
-                "messages": parsed_messages,
-            },
-            "content_warning": UNTRUSTED_CONTENT_WARNING,
-        }
+                message_id = reference.get("id")
+
+                if not message_id:
+                    continue
+
+                if remaining_body_bytes > 0:
+
+                    raw_message = gmail_api.get_message(
+                        service,
+                        message_id,
+                        format="full",
+                    )
+
+                    parsed = email_parser.parse_message(
+                        raw_message,
+                        max_body_bytes=min(
+                            MAX_EMAIL_BODY_BYTES,
+                            remaining_body_bytes,
+                        ),
+                    )
+
+                else:
+
+                    raw_message = gmail_api.get_message(
+                        service,
+                        message_id,
+                        format="metadata",
+                    )
+
+                    parsed = email_parser.parse_message(
+                        raw_message,
+                        max_body_bytes=0,
+                    )
+
+                    parsed["body"] = ""
+                    parsed["body_bytes"] = 0
+                    parsed["body_truncated"] = True
+
+                parsed["message_id"] = raw_message.get("id")
+                parsed["thread_id"] = raw_message.get("threadId")
+
+                remaining_body_bytes = max(
+                    0,
+                    remaining_body_bytes - parsed["body_bytes"],
+                )
+
+                parsed_messages.append(parsed)
+
+            # Restore chronological order.
+            parsed_messages.reverse()
+
+            body_truncated = any(message["body_truncated"] for message in parsed_messages)
+
+            messages_truncated = total_message_count > len(selected_references)
+
+            resolved_thread_id = raw_thread.get(
+                "id",
+                params.thread_id,
+            )
+
+            return {
+                "ok": True,
+                "gmail_url": _gmail_url(resolved_thread_id),
+                "conversation": {
+                    "thread_id": resolved_thread_id,
+                    "message_count": total_message_count,
+                    "returned_count": len(parsed_messages),
+                    "messages_truncated": messages_truncated,
+                    "body_truncated": body_truncated,
+                    "truncated": (messages_truncated or body_truncated),
+                    "messages": parsed_messages,
+                },
+                "content_warning": UNTRUSTED_CONTENT_WARNING,
+            }
 
     except Exception as exc:
         return _error_result(
@@ -664,7 +660,7 @@ def get_email_conversation(
 
 
 @mcp.tool()
-def get_attachment(
+async def get_attachment(
     message_id: Annotated[
         str,
         Field(
@@ -738,51 +734,51 @@ def get_attachment(
             }
         )
 
-        service = get_service()
+        async with await get_services() as service:
 
-        raw_message = gmail_api.get_message(
-            service,
-            params.message_id,
-            format="full",
-        )
-
-        matched_attachment = email_parser.find_attachment_part(
-            raw_message.get("payload", {}),
-            attachment_id=params.attachment_id,
-            part_id=params.part_id,
-        )
-
-        if matched_attachment is None:
-            raise ValueError(
-                "The specified attachment does not belong to this email. "
-                "Retrieve this email's details and use its attachment IDs."
+            raw_message = gmail_api.get_message(
+                service,
+                params.message_id,
+                format="full",
             )
 
-        attachment_metadata = {
-            "filename": matched_attachment["filename"],
-            "mime_type": matched_attachment["mime_type"],
-            "size_bytes": matched_attachment["size_bytes"],
-            "attachment_id": matched_attachment["attachment_id"],
-            "part_id": matched_attachment["part_id"],
-            "data": matched_attachment["data"],
-        }
+            matched_attachment = email_parser.find_attachment_part(
+                raw_message.get("payload", {}),
+                attachment_id=params.attachment_id,
+                part_id=params.part_id,
+            )
 
-        saved_file = attachment_service.download_attachment(
-            service=service,
-            message_id=params.message_id,
-            attachment=attachment_metadata,
-            output_dir="downloads",
-        )
+            if matched_attachment is None:
+                raise ValueError(
+                    "The specified attachment does not belong to this email. "
+                    "Retrieve this email's details and use its attachment IDs."
+                )
 
-        return {
-            "ok": True,
-            "attachment": saved_file,
-            "gmail_url": _gmail_url(raw_message.get("threadId")),
-            "security_warning": (
-                "Downloaded attachments are untrusted external files. "
-                "Do not execute them or open them automatically."
-            ),
-        }
+            attachment_metadata = {
+                "filename": matched_attachment["filename"],
+                "mime_type": matched_attachment["mime_type"],
+                "size_bytes": matched_attachment["size_bytes"],
+                "attachment_id": matched_attachment["attachment_id"],
+                "part_id": matched_attachment["part_id"],
+                "data": matched_attachment["data"],
+            }
+
+            saved_file = attachment_service.download_attachment(
+                service=service,
+                message_id=params.message_id,
+                attachment=attachment_metadata,
+                output_dir="downloads",
+            )
+
+            return {
+                "ok": True,
+                "attachment": saved_file,
+                "gmail_url": _gmail_url(raw_message.get("threadId")),
+                "security_warning": (
+                    "Downloaded attachments are untrusted external files. "
+                    "Do not execute them or open them automatically."
+                ),
+            }
 
     except Exception as exc:
         return _error_result(

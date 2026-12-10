@@ -1,8 +1,9 @@
-def list_messages(service, query=None, max_results=10, page_token=None, label_ids=None):
+from typing import Any
+
+async def list_messages(service, query=None, max_results=10, page_token=None, label_ids=None)-> dict[str, Any]:
     """List matching emails and return their IDs and thread IDs."""
 
-    params = {
-        "userId": "me",
+    params : dict[str, Any] = {
         "maxResults": max_results,
     }
 
@@ -15,41 +16,53 @@ def list_messages(service, query=None, max_results=10, page_token=None, label_id
     if label_ids:
         params["labelIds"] = label_ids
 
-    response = service.users().messages().list(**params).execute()
+    response = await service.get(
+        "/users/me/messages",
+        params = params,
+    )
+
+    response.raise_for_status()
+
+    data = response.json()
 
     return {
-        "messages": response.get("messages", []),
-        "next_page_token": response.get("nextPageToken"),
-        "resultSizeEstimate": response.get("resultSizeEstimate", 0),
+        "messages": data.get("messages", []),
+        "next_page_token": data.get("nextPageToken"),
+        "resultSizeEstimate": data.get("resultSizeEstimate", 0),
     }
 
 
-def get_message(service, message_id, format="full"):
-
-    return (
-        service.users()
-        .messages()
-        .get(userId="me", id=message_id, format=format)
-        .execute()
+async def get_message(service, message_id, format="full") -> dict[str, Any]:
+    response = await service.get(
+        f"/users/messages/{message_id}",
+        params ={"format": format}
     )
 
+    response.raise_for_status()
 
-def get_thread(service, thread_id, format="full"):
-
-    return (
-        service.users()
-        .threads()
-        .get(userId="me", id=thread_id, format=format)
-        .execute()
-    )
+    return response.json()
 
 
-def get_attachment_data(service, message_id, attachment_id):
+async def get_thread(service, thread_id, format="full") -> dict[str, Any]:
 
-    return (
-        service.users()
-        .messages()
-        .attachments()
-        .get(userId="me", messageId=message_id, id=attachment_id)
-        .execute()
-    )
+    response = await service.get(
+            f"/users/messages/{thread_id}",
+            params ={"format": format}
+        )
+    
+    response.raise_for_status()
+    
+    return response.json()
+    
+
+
+async def get_attachment_data(service, message_id, attachment_id) -> dict[str, Any]:
+
+    response = await service.get(
+               f"/users/messages/{message_id}/attachments/{attachment_id}",
+               params ={"format": format}
+           )
+       
+    response.raise_for_status()
+       
+    return response.json()

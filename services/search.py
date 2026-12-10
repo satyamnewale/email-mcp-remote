@@ -1,6 +1,5 @@
 import re
 from datetime import date, datetime, time, timedelta
-
 from tzlocal import get_localzone
 
 
@@ -304,7 +303,7 @@ def build_time_query(
 # SEARCH EMAILS
 # --------------------------------------------------
 
-def search_emails(
+async def search_emails(
     service,
     sender=None,
     recipient=None,
@@ -384,17 +383,18 @@ def search_emails(
 
         params["pageToken"] = page_token.strip()
 
-    response = (
-        service.users()
-        .messages()
-        .list(**params)
-        .execute()
+    response = await service.get(
+        "/users/me/messages",
+        params = params
     )
 
+    response.raise_for_status()
+    data = response.json()
+
     return {
-        "messages": response.get("messages", []),
-        "next_page_token": response.get("nextPageToken"),
-        "result_size_estimate": response.get("resultSizeEstimate", 0),
+        "messages": data.get("messages", []),
+        "next_page_token": data.get("nextPageToken"),
+        "result_size_estimate": data.get("resultSizeEstimate", 0),
         "query": query,
         "timezone": str(get_user_timezone()),
     }

@@ -3,13 +3,13 @@ from fastmcp.server.dependencies import get_access_token
 from httpx import AsyncClient, Timeout
 
 
-GOOGLE_EMAIL_BASE_URL = "https://www.googleapis.com/calendar/v3"
+GMAIL_BASE_URL = "https://gmail.googleapis.com/gmail/v1"
 
 
 async def get_gmail_credentials() -> str:
     """
-    Retrieve the authenticated user's Google access token
-    from the current FastMCP request.
+    Get the access token from the current authenticated
+    FastMCP request.
     """
 
     access_token = get_access_token()
@@ -25,16 +25,16 @@ async def get_gmail_credentials() -> str:
 
 async def get_gmail_service() -> AsyncClient:
     """
-    Create an asynchronous Google Calendar API client for the
-    authenticated user.
+    Create an asynchronous HTTPX client for Gmail API.
 
-    A new client is created for every call to prevent credentials
-    from being shared between users.
+    A fresh client is created for each request so that
+    credentials are not shared between users.
     """
+
     access_token = await get_gmail_credentials()
 
     return AsyncClient(
-        base_url=GOOGLE_EMAIL_BASE_URL,
+        base_url=GMAIL_BASE_URL,
         headers={
             "Authorization": f"Bearer {access_token}",
             "Accept": "application/json",

@@ -1,15 +1,13 @@
-# --------------------------------------------------
-# ERROR HANDLING
-# --------------------------------------------------
-from google.auth.exceptions import RefreshError, TransportError
-from googleapiclient.errors import HttpError
-import json
+
 import logging
 from typing import Any
 
-# --------------------------------------------------
-# LOGGING
-# --------------------------------------------------
+from httpx import (
+    HTTPStatusError,
+    RequestError,
+    TimeoutException,
+)
+
 
 logger = logging.getLogger("gmail_mcp")
 logger.setLevel(logging.INFO)
@@ -27,13 +25,15 @@ if not logger.handlers:
 logger.propagate = False
 
 
-def _classify_http_error(exc: HttpError) -> dict:
+def _classify_http_error(exc: HTTPStatusError) -> dict:
+    """Classify Gmail HTTP errors."""
 
-    status = getattr(exc.resp, "status", None)
+    status = exc.response.status_code
+
     reason = None
 
     try:
-        payload = json.loads(exc.content.decode("utf-8"))
+        payload = exc.response.json()
         errors = payload.get("error", {}).get("errors", [])
 
         if errors:
@@ -52,34 +52,25 @@ def _classify_http_error(exc: HttpError) -> dict:
     if status == 401:
         return {
             "code": "AUTHENTICATION_ERROR",
-            "message": (
-                "Gmail authentication failed. " "Reauthentication may be required."
-            ),
+            "message": "Gmail authentication failed. Reauthorization may be required.",
             "retryable": False,
         }
 
     if status == 403:
-
-        quota_reasons = {
+        if reason in {
             "rateLimitExceeded",
             "userRateLimitExceeded",
             "quotaExceeded",
-        }
-
-        if reason in quota_reasons:
+        }:
             return {
                 "code": "RATE_LIMIT_EXCEEDED",
-                "message": (
-                    "Gmail API quota exceeded. " "Retry after an appropriate delay."
-                ),
+                "message": "Gmail API quota exceeded.",
                 "retryable": True,
             }
 
         return {
             "code": "PERMISSION_DENIED",
-            "message": (
-                "Gmail access denied. " "Check OAuth permissions and API access."
-            ),
+            "message": "Gmail access denied. Check OAuth permissions and API access.",
             "retryable": False,
         }
 
@@ -97,7 +88,7 @@ def _classify_http_error(exc: HttpError) -> dict:
             "retryable": True,
         }
 
-    if status is not None and status >= 500:
+    if status >= 500:
         return {
             "code": "GMAIL_API_ERROR",
             "message": "Gmail service is temporarily unavailable.",
@@ -117,7 +108,6 @@ def _error_result(
 ) -> dict[str, Any]:
 
     if isinstance(exc, ValueError):
-
         error = {
             "code": "VALIDATION_ERROR",
             "message": str(exc),
@@ -131,75 +121,60 @@ def _error_result(
             error["message"],
         )
 
-    elif isinstance(exc, HttpError):
-
+    elif isinstance(exc, HTTPStatusError):
         error = _classify_http_error(exc)
 
         logger.error(
             "Tool=%s | Error=%s | HTTP_STATUS=%s",
             tool_name,
             error["code"],
-            getattr(exc.resp, "status", None),
+            exc.response.status_code,
             exc_info=(type(exc), exc, exc.__traceback__),
         )
 
-    elif isinstance(exc, RefreshError):
-
+    elif isinstance(exc, PermissionError):
         error = {
             "code": "AUTHENTICATION_ERROR",
-            "message": (
-                "Gmail authentication could not be refreshed. "
-                "Reauthentication may be required."
-            ),
+            "message": str(exc),
             "retryable": False,
         }
 
-        logger.error(
+        logger.warning(
             "Tool=%s | Error=%s",
             tool_name,
             error["code"],
-            exc_info=(type(exc), exc, exc.__traceback__),
         )
 
-    elif isinstance(exc, FileNotFoundError):
-
+    elif isinstance(exc, TimeoutException):
         error = {
-            "code": "CONFIGURATION_ERROR",
-            "message": "Gmail OAuth configuration is missing.",
-            "retryable": False,
-        }
-
-        logger.error(
-            "Tool=%s | Error=%s",
-            tool_name,
-            error["code"],
-            exc_info=(type(exc), exc, exc.__traceback__),
-        )
-
-    elif isinstance(exc, (TransportError, TimeoutError)):
-
-        error = {
-            "code": "NETWORK_ERROR",
-            "message": (
-                "Unable to communicate with Gmail. " "Check the network and retry."
-            ),
+            "code": "NETWORK_TIMEOUT",
+            "message": "Gmail request timed out. Please retry.",
             "retryable": True,
         }
 
         logger.error(
-            "Tool=%s | Error=%s",
+            "Tool=%s | Timeout",
             tool_name,
-            error["code"],
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+
+    elif isinstance(exc, RequestError):
+        error = {
+            "code": "NETWORK_ERROR",
+            "message": "Unable to communicate with Gmail.",
+            "retryable": True,
+        }
+
+        logger.error(
+            "Tool=%s | Network error",
+            tool_name,
             exc_info=(type(exc), exc, exc.__traceback__),
         )
 
     else:
-
         error = {
             "code": "INTERNAL_ERROR",
-            "message": (
-                "An unexpected error occurred while " "processing the Gmail request."
-            ),
+            "message": "An unexpected error occurred while processing the Gmail request.",
             "retryable": False,
         }
 
