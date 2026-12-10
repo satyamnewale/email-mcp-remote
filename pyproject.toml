@@ -11,7 +11,7 @@ dependencies = [
     "fernet>=1.0.1",
     "httpx>=0.28.1",
     "pydantic>=2.14.2",
-    "tzlocal>=5.4.5",
+    "tzdata>=2025.2",
 ]
 
 [dependency-groups]

@@ -5,12 +5,13 @@ from httpx import AsyncClient, Timeout
 
 GMAIL_BASE_URL = "https://gmail.googleapis.com/gmail/v1"
 
+GOOGLE_USERINFO_URL = (
+    "https://openidconnect.googleapis.com/v1/userinfo"
+)
+
 
 async def get_gmail_credentials() -> str:
-    """
-    Get the access token from the current authenticated
-    FastMCP request.
-    """
+    """Get the access token from the current FastMCP request."""
 
     access_token = get_access_token()
 
@@ -23,13 +24,41 @@ async def get_gmail_credentials() -> str:
     return access_token.token
 
 
-async def get_gmail_service() -> AsyncClient:
+async def get_authenticated_user_email() -> str:
     """
-    Create an asynchronous HTTPX client for Gmail API.
+    Retrieve the email address of the authenticated Google account.
+    """
 
-    A fresh client is created for each request so that
-    credentials are not shared between users.
-    """
+    access_token = await get_gmail_credentials()
+
+    async with AsyncClient(
+        timeout=Timeout(15.0),
+    ) as client:
+
+        response = await client.get(
+            GOOGLE_USERINFO_URL,
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Accept": "application/json",
+            },
+        )
+
+        response.raise_for_status()
+
+        user_data = response.json()
+
+    email = user_data.get("email")
+
+    if not email or not user_data.get("email_verified", False):
+        raise PermissionError(
+            "Unable to verify the authenticated Google account email."
+        )
+
+    return email
+
+
+async def get_gmail_service() -> AsyncClient:
+    """Create an authenticated asynchronous Gmail API client."""
 
     access_token = await get_gmail_credentials()
 

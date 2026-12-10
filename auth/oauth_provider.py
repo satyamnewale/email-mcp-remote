@@ -22,7 +22,8 @@ def get_required_env(name: str) -> str:
 
 GOOGLE_SCOPES = [
     "openid",
-    "https://www.googleapis.com/auth/gmail.readonly"
+    "email",
+    "https://www.googleapis.com/auth/gmail.readonly",
 ]
 
 

@@ -1,7 +1,9 @@
 import re
 from datetime import date, datetime, time, timedelta
-from tzlocal import get_localzone
-
+from utils.user_timezone import (
+    get_user_timezone,
+    get_user_timezone_name,
+)
 
 EMAIL_PATTERN = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
@@ -25,16 +27,14 @@ DISPLAY_NAME_PATTERN = re.compile(r"^[\w][\w .'-]{0,79}$")
 # TIMEZONE
 # --------------------------------------------------
 
-def get_user_timezone():
-    """Return the timezone configured on the MCP server machine."""
-    return get_localzone()
-
-
 def local_datetime_to_timestamp(local_datetime):
     """Convert a naive local datetime to a Unix timestamp."""
 
     timezone = get_user_timezone()
-    aware_datetime = local_datetime.replace(tzinfo=timezone)
+
+    aware_datetime = local_datetime.replace(
+        tzinfo=timezone
+    )
 
     return int(aware_datetime.timestamp())
 
@@ -390,5 +390,5 @@ async def search_emails(
         "next_page_token": data.get("nextPageToken"),
         "result_size_estimate": data.get("resultSizeEstimate", 0),
         "query": query,
-        "timezone": str(get_user_timezone()),
+        "timezone": get_user_timezone_name(),
     }

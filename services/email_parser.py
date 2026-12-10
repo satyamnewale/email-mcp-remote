@@ -4,7 +4,7 @@ import mimetypes
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 
-from tzlocal import get_localzone
+from utils.user_timezone import get_user_timezone
 
 # --------------------------------------------------
 # SECURITY / RESOURCE LIMITS
@@ -621,7 +621,7 @@ def parse_message(
                 timestamp,
                 tz=UTC,
             )
-            .astimezone(get_localzone())
+            .astimezone(get_user_timezone())
             .isoformat()
         )
 
