@@ -1,8 +1,9 @@
 import re
 from datetime import date, datetime, time, timedelta
-
-from tzlocal import get_localzone
-
+from utils.user_timezone import (
+    get_user_timezone,
+    get_user_timezone_name,
+)
 
 EMAIL_PATTERN = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
@@ -26,16 +27,14 @@ DISPLAY_NAME_PATTERN = re.compile(r"^[\w][\w .'-]{0,79}$")
 # TIMEZONE
 # --------------------------------------------------
 
-def get_user_timezone():
-    """Return the timezone configured on the MCP server machine."""
-    return get_localzone()
-
-
 def local_datetime_to_timestamp(local_datetime):
     """Convert a naive local datetime to a Unix timestamp."""
 
     timezone = get_user_timezone()
-    aware_datetime = local_datetime.replace(tzinfo=timezone)
+
+    aware_datetime = local_datetime.replace(
+        tzinfo=timezone
+    )
 
     return int(aware_datetime.timestamp())
 
@@ -304,7 +303,8 @@ def build_time_query(
 # SEARCH EMAILS
 # --------------------------------------------------
 
-def search_emails(
+
+async def search_emails(
     service,
     sender=None,
     recipient=None,
@@ -316,12 +316,7 @@ def search_emails(
     max_results=500,
     page_token=None,
 ):
-    """
-    Search Gmail using validated filters.
-
-    User-provided text filters are inserted as literal phrases,
-    not unrestricted Gmail search syntax.
-    """
+    """Search Gmail with validated filters using HTTPX."""
 
     if isinstance(max_results, bool) or not isinstance(max_results, int):
         raise ValueError("max_results must be an integer.")
@@ -348,7 +343,6 @@ def search_emails(
     if text_query:
         query_parts.append(text_query)
 
-    # Date range
     if date_filters:
         date_query = build_date_query(
             start_date=date_filters.get("after"),
@@ -358,7 +352,6 @@ def search_emails(
         if date_query:
             query_parts.append(date_query)
 
-    # Time range
     if time_filters:
         time_query = build_time_query(
             start_date=time_filters["date"],
@@ -371,7 +364,6 @@ def search_emails(
     query = " ".join(query_parts).strip()
 
     params = {
-        "userId": "me",
         "maxResults": max_results,
     }
 
@@ -384,17 +376,19 @@ def search_emails(
 
         params["pageToken"] = page_token.strip()
 
-    response = (
-        service.users()
-        .messages()
-        .list(**params)
-        .execute()
+    response = await service.get(
+        "/users/me/messages",
+        params=params,
     )
 
+    response.raise_for_status()
+
+    data = response.json()
+
     return {
-        "messages": response.get("messages", []),
-        "next_page_token": response.get("nextPageToken"),
-        "result_size_estimate": response.get("resultSizeEstimate", 0),
+        "messages": data.get("messages", []),
+        "next_page_token": data.get("nextPageToken"),
+        "result_size_estimate": data.get("resultSizeEstimate", 0),
         "query": query,
-        "timezone": str(get_user_timezone()),
+        "timezone": get_user_timezone_name(),
     }

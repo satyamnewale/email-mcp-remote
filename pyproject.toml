@@ -1,16 +1,18 @@
+
 [project]
-name = "gmail-mcp"
+name = "gmail-mcp-remote"
 version = "0.1.0"
-description = "Add your description here"
+description = "Asynchronous Gmail MCP server"
 readme = "README.md"
 requires-python = ">=3.13"
+
 dependencies = [
+    "asyncpg>=0.32.0",
     "fastmcp>=4.1.6",
-    "google-api-python-client>=2.201.0",
-    "google-auth>=2.62.0",
-    "google-auth-oauthlib>=1.5.0",
+    "fernet>=1.0.1",
+    "httpx>=0.28.1",
     "pydantic>=2.14.2",
-    "tzlocal>=5.4.5",
+    "tzdata>=2025.2",
 ]
 
 [dependency-groups]
@@ -18,13 +20,18 @@ dev = [
     "pytest>=9.2.0",
     "pytest-mock>=3.15.0",
     "pytest-cov>=7.0.0",
+    "pytest-asyncio>=1.5.0",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 addopts = [
     "-ra",
@@ -32,12 +39,15 @@ addopts = [
     "--cov=server",
     "--cov=services",
     "--cov=validator",
+    "--cov=auth",
+    "--cov=storage",
+    "--cov=utils",
+    "--cov=errors",
     "--cov-report=term-missing",
     "--cov-report=xml:coverage.xml",
 ]
 
 markers = [
-    "unit: Unit tests",
-    "integration: Integration tests",
+    "integration: Mocked integration tests",
     "contract: MCP tool contract tests",
 ]

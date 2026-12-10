@@ -21,4 +21,4 @@ downloads/
 
 # Environment variables
 .env
-.env.*
+secret.json

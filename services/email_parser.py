@@ -4,19 +4,20 @@ import mimetypes
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 
-from tzlocal import get_localzone
+from utils.user_timezone import get_user_timezone
 
 # --------------------------------------------------
 # SECURITY / RESOURCE LIMITS
 # --------------------------------------------------
 
-MAX_EMAIL_BODY_BYTES = 256 * 1024
-MAX_THREAD_MESSAGES = 20
-MAX_THREAD_BODY_BYTES = 512 * 1024
-
-MAX_MIME_DEPTH = 20
-MAX_MIME_PARTS = 100
-MAX_ATTACHMENTS_RETURNED = 50
+from utils.constraint_window import (
+    MAX_ATTACHMENTS_RETURNED,
+    MAX_EMAIL_BODY_BYTES,
+    MAX_THREAD_MESSAGES,
+    MAX_THREAD_BODY_BYTES,
+    MAX_MIME_DEPTH,
+    MAX_MIME_PARTS,
+)
 
 GENERIC_MIME_TYPES = {
     "",
@@ -620,7 +621,7 @@ def parse_message(
                 timestamp,
                 tz=UTC,
             )
-            .astimezone(get_localzone())
+            .astimezone(get_user_timezone())
             .isoformat()
         )
 

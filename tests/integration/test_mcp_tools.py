@@ -1,33 +1,93 @@
 
-from unittest.mock import patch
+from contextlib import asynccontextmanager
+
 import pytest
 
-pytestmark = pytest.mark.integration
 import server
 
 
-@patch("server.get_service")
-@patch("server.search_service.search_emails")
-@patch("server.gmail_api.get_message")
-def test_search_emails_success(
-    mock_get_message,
-    mock_search,
-    mock_get_service,
-    sample_message,
-):
-    mock_get_service.return_value = object()
+pytestmark = pytest.mark.integration
 
-    mock_search.return_value = {
-        "messages": [{"id": "message_123"}],
-        "query": "from:sender@example.com",
-        "timezone": "UTC",
-        "result_size_estimate": 1,
-        "next_page_token": None,
+
+@pytest.fixture
+def server_contexts(mocker):
+    """Mock authentication and service context managers."""
+
+    @asynccontextmanager
+    async def fake_user_context():
+        yield {
+            "email": "user@example.com",
+            "timezone": "UTC",
+        }
+
+    @asynccontextmanager
+    async def fake_services():
+        yield object()
+
+    mocker.patch(
+        "server.authenticated_user_context",
+        fake_user_context,
+    )
+
+    mocker.patch(
+        "server.get_services",
+        fake_services,
+    )
+
+
+def make_message(
+    message_id="message_123",
+    thread_id="thread_123",
+):
+    return {
+        "id": message_id,
+        "threadId": thread_id,
+        "snippet": "Test email snippet",
+        "internalDate": "1796128800000",
+        "labelIds": ["INBOX", "UNREAD"],
+        "payload": {
+            "mimeType": "text/plain",
+            "headers": [
+                {"name": "From", "value": "sender@example.com"},
+                {"name": "To", "value": "receiver@example.com"},
+                {"name": "Subject", "value": "Project Update"},
+                {
+                    "name": "Date",
+                    "value": "Mon, 01 Dec 2026 10:00:00 +0000",
+                },
+            ],
+            "body": {},
+        },
     }
 
-    mock_get_message.return_value = sample_message
 
-    result = server.search_emails(
+# --------------------------------------------------
+# SEARCH EMAILS
+# --------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_search_emails_success(mocker, server_contexts):
+    raw_message = make_message()
+
+    mock_search = mocker.patch(
+        "server.search_service.search_emails",
+        new_callable=mocker.AsyncMock,
+        return_value={
+            "messages": [{"id": "message_123"}],
+            "query": "from:sender@example.com",
+            "timezone": "UTC",
+            "result_size_estimate": 1,
+            "next_page_token": None,
+        },
+    )
+
+    mocker.patch(
+        "server.gmail_api.get_message",
+        new_callable=mocker.AsyncMock,
+        return_value=raw_message,
+    )
+
+    result = await server.search_emails(
         sender="sender@example.com",
     )
 
@@ -36,57 +96,83 @@ def test_search_emails_success(
     assert result["emails"][0]["message_id"] == "message_123"
     assert result["emails"][0]["subject"] == "Project Update"
 
-    mock_search.assert_called_once()
+    mock_search.assert_awaited_once()
 
 
-@patch("server.get_service")
-@patch("server.gmail_api.get_message")
-def test_get_email_details_success(
-    mock_get_message,
-    mock_get_service,
-    sample_message,
-):
-    mock_get_service.return_value = object()
-    mock_get_message.return_value = sample_message
+# --------------------------------------------------
+# GET EMAIL DETAILS
+# --------------------------------------------------
 
-    result = server.get_email_details("message_123")
+@pytest.mark.asyncio
+async def test_get_email_details_success(mocker, server_contexts):
+    mocker.patch(
+        "server.gmail_api.get_message",
+        new_callable=mocker.AsyncMock,
+        return_value=make_message(),
+    )
+
+    mocker.patch(
+        "server.email_parser.parse_message",
+        return_value={
+            "subject": "Project Update",
+            "body": "Hello",
+            "body_bytes": 5,
+            "body_truncated": False,
+        },
+    )
+
+    result = await server.get_email_details("message_123")
 
     assert result["ok"] is True
     assert result["email"]["message_id"] == "message_123"
+    assert result["email"]["thread_id"] == "thread_123"
     assert result["email"]["subject"] == "Project Update"
 
 
-@patch("server.get_service")
-@patch("server.gmail_api.get_message")
-@patch("server.gmail_api.get_thread")
-def test_get_email_conversation_success(
-    mock_get_thread,
-    mock_get_message,
-    mock_get_service,
-    sample_thread,
-):
+# --------------------------------------------------
+# GET EMAIL CONVERSATION
+# --------------------------------------------------
 
-    mock_get_service.return_value = object()
+@pytest.mark.asyncio
+async def test_get_email_conversation_success(mocker, server_contexts):
+    mock_get_thread = mocker.patch(
+        "server.gmail_api.get_thread",
+        new_callable=mocker.AsyncMock,
+        return_value={
+            "id": "thread_123",
+            "messages": [
+                {"id": "message_123", "threadId": "thread_123"},
+                {"id": "message_456", "threadId": "thread_123"},
+            ],
+        },
+    )
 
-    # The first Gmail request returns lightweight thread metadata.
-    mock_get_thread.return_value = {
-        "id": "thread_123",
-        "messages": [
+    mock_get_message = mocker.patch(
+        "server.gmail_api.get_message",
+        new_callable=mocker.AsyncMock,
+        side_effect=[
+            make_message("message_456"),
+            make_message("message_123"),
+        ],
+    )
+
+    mocker.patch(
+        "server.email_parser.parse_message",
+        side_effect=[
             {
-                "id": "message_123",
-                "threadId": "thread_123",
+                "body": "Second message",
+                "body_bytes": 14,
+                "body_truncated": False,
             },
             {
-                "id": "message_456",
-                "threadId": "thread_123",
+                "body": "First message",
+                "body_bytes": 13,
+                "body_truncated": False,
             },
         ],
-    }
+    )
 
-    # The next requests retrieve selected full messages individually.
-    mock_get_message.side_effect = sample_thread["messages"]
-
-    result = server.get_email_conversation("thread_123")
+    result = await server.get_email_conversation("thread_123")
 
     assert result["ok"] is True
 
@@ -98,142 +184,157 @@ def test_get_email_conversation_success(
     assert conversation["truncated"] is False
     assert len(conversation["messages"]) == 2
 
-    mock_get_thread.assert_called_once_with(
-        mock_get_service.return_value,
-        "thread_123",
-        format="minimal",
+    assert [
+        message["message_id"]
+        for message in conversation["messages"]
+    ] == ["message_123", "message_456"]
+
+    mock_get_thread.assert_awaited_once()
+    assert mock_get_thread.await_args.args[1] == "thread_123"
+    assert mock_get_thread.await_args.kwargs == {
+        "format": "minimal",
+    }
+
+    assert mock_get_message.await_count == 2
+
+
+# --------------------------------------------------
+# GET ATTACHMENT
+# --------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_get_attachment_success(mocker, server_contexts):
+    mocker.patch(
+        "server.gmail_api.get_message",
+        new_callable=mocker.AsyncMock,
+        return_value=make_message(),
     )
 
-    assert mock_get_message.call_count == 2
+    mocker.patch(
+        "server.email_parser.find_attachment_part",
+        return_value={
+            "filename": "report.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 100,
+            "attachment_id": "att_123",
+            "part_id": "1",
+            "data": "dGVzdA",
+        },
+    )
 
+    mock_download = mocker.patch(
+        "server.attachment_service.download_attachment",
+        new_callable=mocker.AsyncMock,
+        return_value={
+            "filename": "report.pdf",
+            "path": "downloads/report.pdf",
+        },
+    )
 
-@patch("server.get_service")
-@patch("server.attachment_service.download_attachment")
-@patch("server.gmail_api.get_message")
-def test_get_attachment_success(
-    mock_get_message,
-    mock_download,
-    mock_get_service,
-):
-    mock_get_service.return_value = object()
-
-    mock_get_message.return_value = {
-        "payload": {
-            "mimeType": "multipart/mixed",
-            "parts": [
-                {
-                    "filename": "report.pdf",
-                    "mimeType": "application/pdf",
-                    "partId": "1",
-                    "body": {
-                        "attachmentId": "att_123",
-                        "size": 100,
-                    },
-                }
-            ],
-        }
-    }
-
-    mock_download.return_value = {
-        "filename": "report.pdf",
-        "path": "downloads/report.pdf",
-    }
-
-    result = server.get_attachment(
+    result = await server.get_attachment(
         "message_123",
-        "att_123",
+        attachment_id="att_123",
     )
 
     assert result["ok"] is True
     assert result["attachment"]["filename"] == "report.pdf"
 
-    mock_download.assert_called_once()
+    mock_download.assert_awaited_once()
 
 
-def test_get_email_details_invalid_id():
-    result = server.get_email_details("")
+# --------------------------------------------------
+# VALIDATION AND ERROR HANDLING
+# --------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_get_email_details_invalid_id():
+    result = await server.get_email_details("")
 
     assert result["ok"] is False
     assert result["error"]["code"] == "VALIDATION_ERROR"
 
 
-@patch("server.get_service")
-@patch("server.gmail_api.get_message")
-def test_get_email_details_service_failure(
-    mock_get_message,
-    mock_get_service,
-):
-    mock_get_service.return_value = object()
-    mock_get_message.side_effect = RuntimeError("Mock failure")
+@pytest.mark.asyncio
+async def test_get_email_details_service_failure(mocker, server_contexts):
+    mocker.patch(
+        "server.gmail_api.get_message",
+        new_callable=mocker.AsyncMock,
+        side_effect=RuntimeError("Mock failure"),
+    )
 
-    result = server.get_email_details("message_123")
+    result = await server.get_email_details("message_123")
 
     assert result["ok"] is False
     assert result["error"]["code"] == "INTERNAL_ERROR"
 
 
-@patch("server.get_service")
-@patch("server.gmail_api.get_message")
-def test_attachment_not_belonging_to_email(
-    mock_get_message,
-    mock_get_service,
-):
-    mock_get_service.return_value = object()
+@pytest.mark.asyncio
+async def test_attachment_not_belonging_to_email(mocker, server_contexts):
+    mocker.patch(
+        "server.gmail_api.get_message",
+        new_callable=mocker.AsyncMock,
+        return_value=make_message(),
+    )
 
-    mock_get_message.return_value = {
-        "payload": {
-            "mimeType": "multipart/mixed",
-            "parts": [
-                {
-                    "filename": "report.pdf",
-                    "mimeType": "application/pdf",
-                    "body": {
-                        "attachmentId": "different_id",
-                        "size": 100,
-                    },
-                }
-            ],
-        }
-    }
+    mocker.patch(
+        "server.email_parser.find_attachment_part",
+        return_value=None,
+    )
 
-    result = server.get_attachment(
+    result = await server.get_attachment(
         "message_123",
-        "att_123",
+        attachment_id="att_123",
     )
 
     assert result["ok"] is False
     assert result["error"]["code"] == "VALIDATION_ERROR"
 
-@patch("server.get_service")
-@patch("server.gmail_api.get_message")
-@patch("server.gmail_api.get_thread")
-def test_get_email_conversation_limits_full_message_requests(
-    mock_get_thread,
-    mock_get_message,
-    mock_get_service,
-    sample_message,
+
+# --------------------------------------------------
+# CONVERSATION LIMIT
+# --------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_get_email_conversation_limits_full_message_requests(
+    mocker,
+    server_contexts,
 ):
+    references = [
+        {
+            "id": f"message_{index}",
+            "threadId": "thread_large",
+        }
+        for index in range(25)
+    ]
 
-    mock_get_service.return_value = object()
+    mocker.patch(
+        "server.gmail_api.get_thread",
+        new_callable=mocker.AsyncMock,
+        return_value={
+            "id": "thread_large",
+            "messages": references,
+        },
+    )
 
-    mock_get_thread.return_value = {
-        "id": "thread_large",
-        "messages": [
-            {
-                "id": f"message_{index}",
-                "threadId": "thread_large",
-            }
-            for index in range(25)
-        ],
-    }
+    mock_get_message = mocker.patch(
+        "server.gmail_api.get_message",
+        new_callable=mocker.AsyncMock,
+        side_effect=lambda service, message_id, format: {
+            **make_message(message_id, "thread_large"),
+            "payload": {},
+        },
+    )
 
-    mock_get_message.return_value = {
-        **sample_message,
-        "id": "message_latest",
-        "threadId": "thread_large",
-    }
+    mocker.patch(
+        "server.email_parser.parse_message",
+        return_value={
+            "body": "Message body",
+            "body_bytes": 12,
+            "body_truncated": False,
+        },
+    )
 
-    result = server.get_email_conversation("thread_large")
+    result = await server.get_email_conversation("thread_large")
 
     assert result["ok"] is True
 
@@ -244,4 +345,4 @@ def test_get_email_conversation_limits_full_message_requests(
     assert conversation["messages_truncated"] is True
     assert conversation["truncated"] is True
 
-    assert mock_get_message.call_count <= 20
+    assert mock_get_message.await_count == 20
