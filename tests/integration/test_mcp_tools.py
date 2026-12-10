@@ -9,10 +9,6 @@ import server
 pytestmark = pytest.mark.integration
 
 
-# --------------------------------------------------
-# FIXTURES
-# --------------------------------------------------
-
 @pytest.fixture
 def server_contexts(mocker):
     """Mock authentication and service context managers."""
@@ -38,10 +34,6 @@ def server_contexts(mocker):
         fake_services,
     )
 
-
-# --------------------------------------------------
-# TEST DATA
-# --------------------------------------------------
 
 def make_message(
     message_id="message_123",
@@ -74,10 +66,7 @@ def make_message(
 # --------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_search_emails_success(
-    mocker,
-    server_contexts,
-):
+async def test_search_emails_success(mocker, server_contexts):
     raw_message = make_message()
 
     mock_search = mocker.patch(
@@ -115,10 +104,7 @@ async def test_search_emails_success(
 # --------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_get_email_details_success(
-    mocker,
-    server_contexts,
-):
+async def test_get_email_details_success(mocker, server_contexts):
     mocker.patch(
         "server.gmail_api.get_message",
         new_callable=mocker.AsyncMock,
@@ -148,24 +134,15 @@ async def test_get_email_details_success(
 # --------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_get_email_conversation_success(
-    mocker,
-    server_contexts,
-):
+async def test_get_email_conversation_success(mocker, server_contexts):
     mock_get_thread = mocker.patch(
         "server.gmail_api.get_thread",
         new_callable=mocker.AsyncMock,
         return_value={
             "id": "thread_123",
             "messages": [
-                {
-                    "id": "message_123",
-                    "threadId": "thread_123",
-                },
-                {
-                    "id": "message_456",
-                    "threadId": "thread_123",
-                },
+                {"id": "message_123", "threadId": "thread_123"},
+                {"id": "message_456", "threadId": "thread_123"},
             ],
         },
     )
@@ -207,17 +184,12 @@ async def test_get_email_conversation_success(
     assert conversation["truncated"] is False
     assert len(conversation["messages"]) == 2
 
-    # Verify chronological order.
     assert [
         message["message_id"]
         for message in conversation["messages"]
-    ] == [
-        "message_123",
-        "message_456",
-    ]
+    ] == ["message_123", "message_456"]
 
     mock_get_thread.assert_awaited_once()
-
     assert mock_get_thread.await_args.args[1] == "thread_123"
     assert mock_get_thread.await_args.kwargs == {
         "format": "minimal",
@@ -231,10 +203,7 @@ async def test_get_email_conversation_success(
 # --------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_get_attachment_success(
-    mocker,
-    server_contexts,
-):
+async def test_get_attachment_success(mocker, server_contexts):
     mocker.patch(
         "server.gmail_api.get_message",
         new_callable=mocker.AsyncMock,
@@ -286,10 +255,7 @@ async def test_get_email_details_invalid_id():
 
 
 @pytest.mark.asyncio
-async def test_get_email_details_service_failure(
-    mocker,
-    server_contexts,
-):
+async def test_get_email_details_service_failure(mocker, server_contexts):
     mocker.patch(
         "server.gmail_api.get_message",
         new_callable=mocker.AsyncMock,
@@ -303,10 +269,7 @@ async def test_get_email_details_service_failure(
 
 
 @pytest.mark.asyncio
-async def test_attachment_not_belonging_to_email(
-    mocker,
-    server_contexts,
-):
+async def test_attachment_not_belonging_to_email(mocker, server_contexts):
     mocker.patch(
         "server.gmail_api.get_message",
         new_callable=mocker.AsyncMock,
