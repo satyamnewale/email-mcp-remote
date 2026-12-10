@@ -12,15 +12,12 @@ Security:
 """
 
 from typing import Annotated, Any
-
 from fastmcp import FastMCP
-
 from pydantic import Field
 
 from services import attachment_service, email_parser
 from services import gmail_service as gmail_api
 from services import search as search_service
-
 from errors.error_handler import _error_result
 
 from validator.pydantic_class import (
@@ -30,11 +27,12 @@ from validator.pydantic_class import (
     SearchEmailsRequest,
 )
 
+import asyncio
+from collections.abc import Callable
 from contextlib import asynccontextmanager
-
 from datetime import UTC, datetime
-
 from urllib.parse import quote
+from services.get_services import get_services
 
 from utils.constraint_window import (
     MAX_EMAIL_BODY_BYTES,
@@ -46,8 +44,6 @@ from auth.oauth_provider import (
     google_auth_provider,
     postgres_store,
 )
-
-from services.get_services import get_services
 
 def _gmail_url(thread_id: str | None) -> str | None:
     """Build a Gmail conversation link from the returned thread ID."""
@@ -136,6 +132,42 @@ mcp = FastMCP(
 # --------------------------------------------------
 # TOOL 1: SEARCH EMAILS
 # --------------------------------------------------
+
+# HELPER 
+MAX_CONCURRENT_GMAIL_REQUESTS = 5
+
+async def fetch_messages(
+    service,
+    message_references,
+    message_format="metadata",
+):
+    """
+    Fetch message details with bounded concurrency.
+
+    The returned order matches the input order.
+    """
+
+    semaphore = asyncio.Semaphore(
+        MAX_CONCURRENT_GMAIL_REQUESTS
+    )
+
+    async def fetch_one(reference):
+
+        message_id = reference.get("id")
+
+        if not message_id:
+            return None
+
+        async with semaphore:
+            return await gmail_api.get_message(
+                service,
+                message_id,
+                format=message_format,
+            )
+
+    return await asyncio.gather(
+        *(fetch_one(reference) for reference in message_references)
+    )
 
 
 @mcp.tool()
@@ -308,17 +340,13 @@ async def search_emails(
             inspect_attachments = params.has_attachment is True
             message_format = "full" if inspect_attachments else "metadata"
 
-            for reference in result.get("messages", []):
-                message_id = reference.get("id")
-                if not message_id:
-                    continue
+            raw_messages = await fetch_messages(
+                service,
+                result.get("messages", []),
+                message_format=message_format,
+            )
 
-                raw_message = gmail_api.get_message(
-                    service,
-                    message_id,
-                    format=message_format,
-                )
-
+            for raw_message in raw_messages :
                 headers = email_parser.get_headers(raw_message.get("payload", {}))
 
                 attachment_items = (

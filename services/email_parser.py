@@ -10,13 +10,14 @@ from tzlocal import get_localzone
 # SECURITY / RESOURCE LIMITS
 # --------------------------------------------------
 
-MAX_EMAIL_BODY_BYTES = 256 * 1024
-MAX_THREAD_MESSAGES = 20
-MAX_THREAD_BODY_BYTES = 512 * 1024
-
-MAX_MIME_DEPTH = 20
-MAX_MIME_PARTS = 100
-MAX_ATTACHMENTS_RETURNED = 50
+from utils.constraint_window import (
+    MAX_ATTACHMENTS_RETURNED,
+    MAX_EMAIL_BODY_BYTES,
+    MAX_THREAD_MESSAGES,
+    MAX_THREAD_BODY_BYTES,
+    MAX_MIME_DEPTH,
+    MAX_MIME_PARTS,
+)
 
 GENERIC_MIME_TYPES = {
     "",

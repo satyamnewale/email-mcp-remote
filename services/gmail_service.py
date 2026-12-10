@@ -1,7 +1,17 @@
 
 from typing import Any
+from urllib.parse import quote
 
 from httpx import AsyncClient
+
+
+def _path_id(value: str) -> str:
+    """Encode a Gmail resource ID for use in a URL path."""
+
+    if not value or not isinstance(value, str):
+        raise ValueError("Gmail resource ID is required.")
+
+    return quote(value, safe="")
 
 
 async def list_messages(
@@ -11,7 +21,6 @@ async def list_messages(
     page_token: str | None = None,
     label_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    """List Gmail messages."""
 
     params: dict[str, Any] = {
         "maxResults": max_results,
@@ -47,10 +56,9 @@ async def get_message(
     message_id: str,
     format: str = "full",
 ) -> dict[str, Any]:
-    """Retrieve an individual Gmail message."""
 
     response = await service.get(
-        f"/users/me/messages/{message_id}",
+        f"/users/me/messages/{_path_id(message_id)}",
         params={"format": format},
     )
 
@@ -64,10 +72,9 @@ async def get_thread(
     thread_id: str,
     format: str = "full",
 ) -> dict[str, Any]:
-    """Retrieve a Gmail conversation/thread."""
 
     response = await service.get(
-        f"/users/me/threads/{thread_id}",
+        f"/users/me/threads/{_path_id(thread_id)}",
         params={"format": format},
     )
 
@@ -81,10 +88,12 @@ async def get_attachment_data(
     message_id: str,
     attachment_id: str,
 ) -> dict[str, Any]:
-    """Retrieve attachment data from Gmail."""
 
     response = await service.get(
-        f"/users/me/messages/{message_id}/attachments/{attachment_id}"
+        (
+            f"/users/me/messages/{_path_id(message_id)}"
+            f"/attachments/{_path_id(attachment_id)}"
+        )
     )
 
     response.raise_for_status()

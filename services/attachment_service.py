@@ -16,6 +16,15 @@ DEFAULT_MAX_BYTES = 25 * 1024 * 1024
 def _decode_attachment_data(encoded_data: str) -> bytes:
     """Strictly decode Gmail Base64URL attachment data."""
 
+    MAX_ENCODED_ATTACHMENT_BYTES = (
+        (DEFAULT_MAX_BYTES + 2) // 3
+    ) * 4 + 4
+
+    if len(encoded_data) > MAX_ENCODED_ATTACHMENT_BYTES:
+        raise ValueError(
+            "Encoded attachment exceeds the permitted size limit."
+        )
+
     if not encoded_data:
         raise ValueError("Attachment data is empty.")
 
