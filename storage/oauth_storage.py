@@ -23,9 +23,30 @@ class PgBouncerCompatiblePostgreSQLStore(PostgreSQLStore):
             statement_cache_size=0,
         )
 
+
+def _get_required_env(name: str) -> str:
+    """Return a required environment variable."""
+
+    value = os.getenv(name)
+
+    if value is None or not value.strip():
+        raise RuntimeError(
+            f"Required environment variable is missing or empty: {name}"
+        )
+
+    return value.strip()
+
+
 def create_oauth_storage():
-    database_url = os.environ["SUPABASE_DB_URL"]
-    encryption_key = os.environ["OAUTH_ENCRYPTION_KEY"]
+    database_url = _get_required_env("SUPABASE_DB_URL")
+    encryption_key = _get_required_env("OAUTH_ENCRYPTION_KEY")
+
+    try:
+        fernet = Fernet(encryption_key.encode("utf-8"))
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError(
+            "OAUTH_ENCRYPTION_KEY must be a valid Fernet key."
+        ) from exc
 
     postgres_store = PgBouncerCompatiblePostgreSQLStore(
         url=database_url,
@@ -36,7 +57,7 @@ def create_oauth_storage():
 
     encrypted_storage = FernetEncryptionWrapper(
         postgres_store,
-        fernet=Fernet(encryption_key.encode("utf-8")),
+        fernet=fernet,
     )
 
     return postgres_store, encrypted_storage

@@ -1,8 +1,17 @@
-import importlib
 
 import pytest
 
+import auth.oauth_provider as oauth_provider
 
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "",
+        "   ",
+    ],
+)
 @pytest.mark.parametrize(
     "variable",
     [
@@ -15,49 +24,41 @@ import pytest
 def test_get_required_env_rejects_missing_or_empty_values(
     monkeypatch,
     variable,
+    value,
 ):
-    monkeypatch.delenv(variable, raising=False)
+    original_getenv = oauth_provider.os.getenv
 
-    import auth.oauth_provider as oauth_provider
+    def fake_getenv(name, default=None):
+        if name == variable:
+            return value
+
+        return original_getenv(name, default)
+
+    monkeypatch.setattr(
+        oauth_provider.os,
+        "getenv",
+        fake_getenv,
+    )
 
     with pytest.raises(RuntimeError):
         oauth_provider.get_required_env(variable)
 
 
-def test_get_required_env_strips_whitespace(
-    monkeypatch,
-):
-    import auth.oauth_provider as oauth_provider
+def test_get_required_env_strips_whitespace(monkeypatch):
+    monkeypatch.setenv("TEST_SETTING", "   value   ")
 
-    monkeypatch.setenv(
-        "TEST_SETTING",
-        "   value   ",
-    )
-
-    assert (
-        oauth_provider.get_required_env("TEST_SETTING")
-        == "value"
-    )
+    assert oauth_provider.get_required_env("TEST_SETTING") == "value"
 
 
-def test_get_required_env_rejects_whitespace_only_value(
-    monkeypatch,
-):
-    import auth.oauth_provider as oauth_provider
-
-    monkeypatch.setenv(
-        "TEST_SETTING",
-        "   ",
-    )
+def test_get_required_env_rejects_whitespace_only_value(monkeypatch):
+    monkeypatch.setenv("TEST_SETTING", "   ")
 
     with pytest.raises(RuntimeError):
         oauth_provider.get_required_env("TEST_SETTING")
 
 
 def test_google_scopes_are_read_only():
-    from auth.oauth_provider import GOOGLE_SCOPES
-
-    assert GOOGLE_SCOPES == [
+    assert oauth_provider.GOOGLE_SCOPES == [
         "openid",
         "email",
         "https://www.googleapis.com/auth/gmail.readonly",
@@ -65,7 +66,4 @@ def test_google_scopes_are_read_only():
 
 
 def test_google_oauth_provider_configuration():
-    from auth.oauth_provider import google_auth_provider
-
-    assert google_auth_provider is not None
-    
+    assert oauth_provider.google_auth_provider is not None

@@ -263,6 +263,7 @@ class SearchEmailsRequest(BaseModel):
     # 8. DATE VALIDATION
     # --------------------------------------------------
 
+    
     @field_validator(
         "start_date",
         "end_date",
@@ -276,22 +277,30 @@ class SearchEmailsRequest(BaseModel):
             return None
 
         if isinstance(value, datetime):
-            raise TypeError("Date must use YYYY-MM-DD format, not datetime.")
+            raise ValueError(
+                "Date must use YYYY-MM-DD format, not datetime."
+            )
 
         if isinstance(value, date):
             return value
 
         if not isinstance(value, str):
-            raise TypeError("Date must be a string in YYYY-MM-DD format.")
+            raise ValueError(
+                "Date must be a string in YYYY-MM-DD format."
+            )
 
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-            raise TypeError("Date must use YYYY-MM-DD format.")
+            raise ValueError(
+                "Date must use YYYY-MM-DD format."
+            )
 
         try:
             return date.fromisoformat(value)
 
         except ValueError as exc:
-            raise ValueError("Invalid calendar date.") from exc
+            raise ValueError(
+                "Invalid calendar date."
+            ) from exc
 
     # --------------------------------------------------
     # 9. TIME VALIDATION

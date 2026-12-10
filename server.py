@@ -49,6 +49,7 @@ from auth.oauth_provider import (
 from utils.user_timezone import (
     get_client_timezone_name,
     get_user_timezone,
+    get_user_timezone_name,
     set_user_timezone,
     reset_user_timezone,
 )

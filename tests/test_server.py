@@ -110,6 +110,8 @@ async def test_authenticated_user_context_sets_timezone(
         )
 
 
+
+
 @pytest.mark.asyncio
 async def test_authenticated_user_context_resets_timezone_after_exception(
     mocker,
@@ -129,6 +131,7 @@ async def test_authenticated_user_context_resets_timezone_after_exception(
 
     with pytest.raises(RuntimeError):
         async with server.authenticated_user_context():
+            assert server.get_user_timezone_name() == "Asia/Kolkata"
             raise RuntimeError("Test failure")
 
     assert server.get_user_timezone_name() == original_timezone

@@ -1,3 +1,4 @@
+
 import pytest
 
 from cryptography.fernet import Fernet
@@ -53,32 +54,55 @@ def test_create_oauth_storage_returns_store_and_encrypted_wrapper(
         "OAUTH_ENCRYPTION_KEY",
     ],
 )
-def test_create_oauth_storage_fails_when_environment_variable_is_missing(
+def test_create_oauth_storage_rejects_missing_environment_variables(
     monkeypatch,
     missing_variable,
+    valid_fernet_key,
 ):
-    monkeypatch.delenv(
-        "SUPABASE_DB_URL",
-        raising=False,
-    )
-
-    monkeypatch.delenv(
-        "OAUTH_ENCRYPTION_KEY",
-        raising=False,
-    )
-
     monkeypatch.setenv(
         "SUPABASE_DB_URL",
         "postgresql://test:test@localhost:5432/test",
     )
 
-    if missing_variable == "OAUTH_ENCRYPTION_KEY":
-        monkeypatch.setenv(
-            "OAUTH_ENCRYPTION_KEY",
-            "",
-        )
+    monkeypatch.setenv(
+        "OAUTH_ENCRYPTION_KEY",
+        valid_fernet_key,
+    )
 
-    with pytest.raises(KeyError):
+    monkeypatch.delenv(
+        missing_variable,
+        raising=False,
+    )
+
+    with pytest.raises(RuntimeError):
+        create_oauth_storage()
+
+
+@pytest.mark.parametrize(
+    "variable",
+    [
+        "SUPABASE_DB_URL",
+        "OAUTH_ENCRYPTION_KEY",
+    ],
+)
+def test_create_oauth_storage_rejects_empty_environment_variables(
+    monkeypatch,
+    variable,
+    valid_fernet_key,
+):
+    monkeypatch.setenv(
+        "SUPABASE_DB_URL",
+        "postgresql://test:test@localhost:5432/test",
+    )
+
+    monkeypatch.setenv(
+        "OAUTH_ENCRYPTION_KEY",
+        valid_fernet_key,
+    )
+
+    monkeypatch.setenv(variable, "   ")
+
+    with pytest.raises(RuntimeError):
         create_oauth_storage()
 
 
@@ -95,7 +119,7 @@ def test_create_oauth_storage_rejects_invalid_fernet_key(
         "invalid-encryption-key",
     )
 
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError, match="valid Fernet key"):
         create_oauth_storage()
 
 
@@ -131,9 +155,7 @@ def test_create_oauth_storage_uses_fernet_encryption(
 
 
 @pytest.mark.asyncio
-async def test_pool_configuration_disables_statement_cache(
-    mocker,
-):
+async def test_pool_configuration_disables_statement_cache(mocker):
     store = PgBouncerCompatiblePostgreSQLStore.__new__(
         PgBouncerCompatiblePostgreSQLStore
     )
