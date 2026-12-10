@@ -1,3 +1,4 @@
+
 [project]
 name = "gmail-mcp-remote"
 version = "0.1.0"
@@ -24,6 +25,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
@@ -46,7 +48,6 @@ addopts = [
 ]
 
 markers = [
-    "unit: Unit tests",
     "integration: Mocked integration tests",
     "contract: MCP tool contract tests",
 ]
