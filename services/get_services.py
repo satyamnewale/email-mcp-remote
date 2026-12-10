@@ -1,6 +1,6 @@
 
-from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from httpx import AsyncClient
 
@@ -10,10 +10,11 @@ from auth.google_auth import get_gmail_service
 @asynccontextmanager
 async def get_services() -> AsyncIterator[AsyncClient]:
     """
-    Manage the lifecycle of an authenticated Gmail HTTPX client.
+    Create and manage an authenticated Gmail HTTPX client.
+
+    The client is isolated to the current request and is
+    automatically closed after the operation completes.
     """
 
-    service = await get_gmail_service()
-
-    async with service as client:
-        yield client
+    async with await get_gmail_service() as service:
+        yield service

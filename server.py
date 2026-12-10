@@ -455,9 +455,9 @@ async def get_email_details(
     try:
         params = GetEmailDetailsInput.model_validate({"message_id": message_id})
 
-        async with await get_services() as service:
+        async with get_services() as service:
 
-            raw_message = gmail_api.get_message(
+            raw_message =await gmail_api.get_message(
                 service,
                 params.message_id,
                 format="full",
@@ -551,9 +551,9 @@ async def get_email_conversation(
             }
         )
 
-        async with await get_services() as service:
+        async with get_services() as service:
 
-            raw_thread = gmail_api.get_thread(
+            raw_thread = await gmail_api.get_thread(
                 service,
                 params.thread_id,
                 format="minimal",
@@ -579,7 +579,7 @@ async def get_email_conversation(
 
                 if remaining_body_bytes > 0:
 
-                    raw_message = gmail_api.get_message(
+                    raw_message =await gmail_api.get_message(
                         service,
                         message_id,
                         format="full",
@@ -595,7 +595,7 @@ async def get_email_conversation(
 
                 else:
 
-                    raw_message = gmail_api.get_message(
+                    raw_message = await gmail_api.get_message(
                         service,
                         message_id,
                         format="metadata",
@@ -734,9 +734,9 @@ async def get_attachment(
             }
         )
 
-        async with await get_services() as service:
+        async with get_services() as service:
 
-            raw_message = gmail_api.get_message(
+            raw_message = await gmail_api.get_message(
                 service,
                 params.message_id,
                 format="full",
@@ -763,7 +763,7 @@ async def get_attachment(
                 "data": matched_attachment["data"],
             }
 
-            saved_file = attachment_service.download_attachment(
+            saved_file = await attachment_service.download_attachment(
                 service=service,
                 message_id=params.message_id,
                 attachment=attachment_metadata,

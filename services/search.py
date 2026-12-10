@@ -303,6 +303,7 @@ def build_time_query(
 # SEARCH EMAILS
 # --------------------------------------------------
 
+
 async def search_emails(
     service,
     sender=None,
@@ -315,12 +316,7 @@ async def search_emails(
     max_results=500,
     page_token=None,
 ):
-    """
-    Search Gmail using validated filters.
-
-    User-provided text filters are inserted as literal phrases,
-    not unrestricted Gmail search syntax.
-    """
+    """Search Gmail with validated filters using HTTPX."""
 
     if isinstance(max_results, bool) or not isinstance(max_results, int):
         raise ValueError("max_results must be an integer.")
@@ -347,7 +343,6 @@ async def search_emails(
     if text_query:
         query_parts.append(text_query)
 
-    # Date range
     if date_filters:
         date_query = build_date_query(
             start_date=date_filters.get("after"),
@@ -357,7 +352,6 @@ async def search_emails(
         if date_query:
             query_parts.append(date_query)
 
-    # Time range
     if time_filters:
         time_query = build_time_query(
             start_date=time_filters["date"],
@@ -370,7 +364,6 @@ async def search_emails(
     query = " ".join(query_parts).strip()
 
     params = {
-        "userId": "me",
         "maxResults": max_results,
     }
 
@@ -385,10 +378,11 @@ async def search_emails(
 
     response = await service.get(
         "/users/me/messages",
-        params = params
+        params=params,
     )
 
     response.raise_for_status()
+
     data = response.json()
 
     return {

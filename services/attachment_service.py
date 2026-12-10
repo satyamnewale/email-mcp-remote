@@ -1,5 +1,7 @@
-import binascii
+
+import asyncio
 import base64
+import binascii
 import re
 
 from pathlib import Path
@@ -22,7 +24,6 @@ def _decode_attachment_data(encoded_data: str) -> bytes:
 
     try:
         encoded_bytes = encoded_data.encode("ascii")
-
         encoded_bytes += b"=" * (-len(encoded_bytes) % 4)
 
         return base64.b64decode(
@@ -35,33 +36,41 @@ def _decode_attachment_data(encoded_data: str) -> bytes:
         raise ValueError("Invalid Base64URL attachment data.") from exc
 
 
-def _safe_filename(filename):
+def _safe_filename(filename: str | None) -> str:
     """Remove path components and unsafe filename characters."""
 
-    # Handle both Windows and Unix-style paths.
     filename = str(filename or "attachment").replace("\\", "/")
     filename = Path(filename).name
 
-    # Replace characters that are unsafe or invalid in filenames.
-    filename = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", filename)
+    filename = re.sub(
+        r'[<>:"/\\|?*\x00-\x1f]',
+        "_",
+        filename,
+    )
+
     filename = filename.strip(" .")
 
-    if not filename:
-        filename = "attachment"
-
-    return filename
+    return filename or "attachment"
 
 
-def _write_unique_file(directory, filename, content):
+def _write_unique_file(
+    directory: Path,
+    filename: str,
+    content: bytes,
+) -> Path:
+    """Write an attachment without overwriting an existing file."""
+
     original = Path(filename)
-
     counter = 0
 
     while True:
+
         if counter == 0:
             candidate = directory / filename
         else:
-            candidate = directory / (f"{original.stem}_{counter}{original.suffix}")
+            candidate = directory / (
+                f"{original.stem}_{counter}{original.suffix}"
+            )
 
         try:
             with candidate.open("xb") as file:
@@ -73,6 +82,23 @@ def _write_unique_file(directory, filename, content):
             counter += 1
 
 
+def _save_attachment(
+    output_dir: str,
+    filename: str,
+    file_bytes: bytes,
+) -> Path:
+    """Perform local file operations in a worker thread."""
+
+    directory = Path(output_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+
+    return _write_unique_file(
+        directory,
+        filename,
+        file_bytes,
+    )
+
+
 async def download_attachment(
     service,
     message_id,
@@ -80,7 +106,7 @@ async def download_attachment(
     output_dir="downloads",
     max_bytes=DEFAULT_MAX_BYTES,
 ):
-    """Download and save a Gmail attachment."""
+    """Download and save one Gmail attachment asynchronously."""
 
     if not message_id:
         raise ValueError("message_id is required.")
@@ -129,11 +155,9 @@ async def download_attachment(
             f"Decoded attachment exceeds the {max_bytes}-byte size limit."
         )
 
-    directory = Path(output_dir)
-    directory.mkdir(parents=True, exist_ok=True)
-
-    file_path = _write_unique_file(
-        directory,
+    file_path = await asyncio.to_thread(
+        _save_attachment,
+        output_dir,
         filename,
         file_bytes,
     )
