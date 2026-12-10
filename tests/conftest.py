@@ -1,13 +1,57 @@
+
+import os
 import base64
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
-from httpx import AsyncClient, Response
 
 from cryptography.fernet import Fernet
+from httpx import AsyncClient, Response
 
+
+# --------------------------------------------------
+# TEST-ONLY ENVIRONMENT
+# --------------------------------------------------
+# Set before test modules import server.py.
+# These values are only for test collection and execution.
+# They are not production credentials.
+
+os.environ.setdefault(
+    "SUPABASE_DB_URL",
+    "postgresql://test:test@localhost:5432/test_db",
+)
+
+os.environ.setdefault(
+    "OAUTH_ENCRYPTION_KEY",
+    Fernet.generate_key().decode("ascii"),
+)
+
+os.environ.setdefault(
+    "MCP_BASE_URL",
+    "http://localhost:8000",
+)
+
+os.environ.setdefault(
+    "GOOGLE_CLIENT_ID",
+    "test-client-id",
+)
+
+os.environ.setdefault(
+    "GOOGLE_CLIENT_SECRET",
+    "test-client-secret",
+)
+
+os.environ.setdefault(
+    "FASTMCP_JWT_SIGNING_KEY",
+    "test-only-jwt-signing-key",
+)
+
+
+# --------------------------------------------------
+# FIXTURES
+# --------------------------------------------------
 
 @pytest.fixture
 def valid_fernet_key():
@@ -57,8 +101,14 @@ def sample_headers():
             {"name": "From", "value": "sender@example.com"},
             {"name": "To", "value": "receiver@example.com"},
             {"name": "Subject", "value": "Test Subject"},
-            {"name": "Date", "value": "Mon, 01 Dec 2026 10:00:00 +0000"},
-            {"name": "Message-ID", "value": "<message@example.com>"},
+            {
+                "name": "Date",
+                "value": "Mon, 01 Dec 2026 10:00:00 +0000",
+            },
+            {
+                "name": "Message-ID",
+                "value": "<message@example.com>",
+            },
         ]
     }
 
@@ -90,10 +140,15 @@ def sample_message(encode_base64url):
                 {"name": "From", "value": "sender@example.com"},
                 {"name": "To", "value": "receiver@example.com"},
                 {"name": "Subject", "value": "Test Subject"},
-                {"name": "Date", "value": "Mon, 01 Dec 2026 10:00:00 +0000"},
+                {
+                    "name": "Date",
+                    "value": "Mon, 01 Dec 2026 10:00:00 +0000",
+                },
             ],
             "body": {
-                "data": encode_base64url("Hello from the test email.")
+                "data": encode_base64url(
+                    "Hello from the test email."
+                )
             },
         },
     }

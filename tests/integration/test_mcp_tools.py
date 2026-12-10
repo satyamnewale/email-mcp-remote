@@ -1,70 +1,20 @@
 
-import importlib
-import sys
 from contextlib import asynccontextmanager
-from unittest.mock import MagicMock
 
 import pytest
-from cryptography.fernet import Fernet
+
+import server
 
 
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture(scope="module")
-def server_module(monkeypatch):
-    """
-    Import the application with test-only OAuth configuration.
-
-    No real database, Google OAuth credentials, or production
-    secrets are used. External infrastructure is mocked.
-    """
-
-    # Test-only values. These are not production credentials.
-    monkeypatch.setenv(
-        "SUPABASE_DB_URL",
-        "postgresql://test:test@localhost:5432/test_db",
-    )
-    monkeypatch.setenv(
-        "OAUTH_ENCRYPTION_KEY",
-        Fernet.generate_key().decode("ascii"),
-    )
-    monkeypatch.setenv("MCP_BASE_URL", "http://localhost:8000")
-    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test-client-id")
-    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "test-client-secret")
-    monkeypatch.setenv("FASTMCP_JWT_SIGNING_KEY", "test-jwt-signing-key")
-
-    # Prevent import-time initialization from constructing real
-    # PostgreSQL storage or an encryption wrapper.
-    storage_module = importlib.import_module("storage.oauth_storage")
-
-    monkeypatch.setattr(
-        storage_module,
-        "PgBouncerCompatiblePostgreSQLStore",
-        lambda **kwargs: MagicMock(),
-    )
-
-    monkeypatch.setattr(
-        storage_module,
-        "FernetEncryptionWrapper",
-        lambda *args, **kwargs: MagicMock(),
-    )
-
-    # Force a fresh OAuth provider import using the test environment.
-    sys.modules.pop("auth.oauth_provider", None)
-    sys.modules.pop("server", None)
-
-    server = importlib.import_module("server")
-
-    yield server
-
-    # Do not leave the test-configured application module cached.
-    sys.modules.pop("server", None)
-    sys.modules.pop("auth.oauth_provider", None)
-
+# --------------------------------------------------
+# FIXTURES
+# --------------------------------------------------
 
 @pytest.fixture
-def server_contexts(mocker, server_module):
+def server_contexts(mocker):
     """Mock authentication and service context managers."""
 
     @asynccontextmanager
@@ -78,22 +28,25 @@ def server_contexts(mocker, server_module):
     async def fake_services():
         yield object()
 
-    mocker.patch.object(
-        server_module,
-        "authenticated_user_context",
+    mocker.patch(
+        "server.authenticated_user_context",
         fake_user_context,
     )
 
-    mocker.patch.object(
-        server_module,
-        "get_services",
+    mocker.patch(
+        "server.get_services",
         fake_services,
     )
 
-    return server_module
 
+# --------------------------------------------------
+# TEST DATA
+# --------------------------------------------------
 
-def make_message(message_id="message_123", thread_id="thread_123"):
+def make_message(
+    message_id="message_123",
+    thread_id="thread_123",
+):
     return {
         "id": message_id,
         "threadId": thread_id,
@@ -116,9 +69,15 @@ def make_message(message_id="message_123", thread_id="thread_123"):
     }
 
 
+# --------------------------------------------------
+# SEARCH EMAILS
+# --------------------------------------------------
+
 @pytest.mark.asyncio
-async def test_search_emails_success(mocker, server_contexts):
-    server = server_contexts
+async def test_search_emails_success(
+    mocker,
+    server_contexts,
+):
     raw_message = make_message()
 
     mock_search = mocker.patch(
@@ -151,10 +110,15 @@ async def test_search_emails_success(mocker, server_contexts):
     mock_search.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_get_email_details_success(mocker, server_contexts):
-    server = server_contexts
+# --------------------------------------------------
+# GET EMAIL DETAILS
+# --------------------------------------------------
 
+@pytest.mark.asyncio
+async def test_get_email_details_success(
+    mocker,
+    server_contexts,
+):
     mocker.patch(
         "server.gmail_api.get_message",
         new_callable=mocker.AsyncMock,
@@ -179,18 +143,29 @@ async def test_get_email_details_success(mocker, server_contexts):
     assert result["email"]["subject"] == "Project Update"
 
 
-@pytest.mark.asyncio
-async def test_get_email_conversation_success(mocker, server_contexts):
-    server = server_contexts
+# --------------------------------------------------
+# GET EMAIL CONVERSATION
+# --------------------------------------------------
 
+@pytest.mark.asyncio
+async def test_get_email_conversation_success(
+    mocker,
+    server_contexts,
+):
     mock_get_thread = mocker.patch(
         "server.gmail_api.get_thread",
         new_callable=mocker.AsyncMock,
         return_value={
             "id": "thread_123",
             "messages": [
-                {"id": "message_123", "threadId": "thread_123"},
-                {"id": "message_456", "threadId": "thread_123"},
+                {
+                    "id": "message_123",
+                    "threadId": "thread_123",
+                },
+                {
+                    "id": "message_456",
+                    "threadId": "thread_123",
+                },
             ],
         },
     )
@@ -232,22 +207,34 @@ async def test_get_email_conversation_success(mocker, server_contexts):
     assert conversation["truncated"] is False
     assert len(conversation["messages"]) == 2
 
+    # Verify chronological order.
     assert [
         message["message_id"]
         for message in conversation["messages"]
-    ] == ["message_123", "message_456"]
+    ] == [
+        "message_123",
+        "message_456",
+    ]
 
     mock_get_thread.assert_awaited_once()
+
     assert mock_get_thread.await_args.args[1] == "thread_123"
-    assert mock_get_thread.await_args.kwargs == {"format": "minimal"}
+    assert mock_get_thread.await_args.kwargs == {
+        "format": "minimal",
+    }
 
     assert mock_get_message.await_count == 2
 
 
-@pytest.mark.asyncio
-async def test_get_attachment_success(mocker, server_contexts):
-    server = server_contexts
+# --------------------------------------------------
+# GET ATTACHMENT
+# --------------------------------------------------
 
+@pytest.mark.asyncio
+async def test_get_attachment_success(
+    mocker,
+    server_contexts,
+):
     mocker.patch(
         "server.gmail_api.get_message",
         new_callable=mocker.AsyncMock,
@@ -286,10 +273,12 @@ async def test_get_attachment_success(mocker, server_contexts):
     mock_download.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_get_email_details_invalid_id(server_contexts):
-    server = server_contexts
+# --------------------------------------------------
+# VALIDATION AND ERROR HANDLING
+# --------------------------------------------------
 
+@pytest.mark.asyncio
+async def test_get_email_details_invalid_id():
     result = await server.get_email_details("")
 
     assert result["ok"] is False
@@ -301,8 +290,6 @@ async def test_get_email_details_service_failure(
     mocker,
     server_contexts,
 ):
-    server = server_contexts
-
     mocker.patch(
         "server.gmail_api.get_message",
         new_callable=mocker.AsyncMock,
@@ -320,8 +307,6 @@ async def test_attachment_not_belonging_to_email(
     mocker,
     server_contexts,
 ):
-    server = server_contexts
-
     mocker.patch(
         "server.gmail_api.get_message",
         new_callable=mocker.AsyncMock,
@@ -342,13 +327,15 @@ async def test_attachment_not_belonging_to_email(
     assert result["error"]["code"] == "VALIDATION_ERROR"
 
 
+# --------------------------------------------------
+# CONVERSATION LIMIT
+# --------------------------------------------------
+
 @pytest.mark.asyncio
 async def test_get_email_conversation_limits_full_message_requests(
     mocker,
     server_contexts,
 ):
-    server = server_contexts
-
     references = [
         {
             "id": f"message_{index}",
