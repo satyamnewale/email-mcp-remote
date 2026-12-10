@@ -14,6 +14,7 @@ Security:
 from typing import Annotated, Any
 from fastmcp import FastMCP
 from pydantic import Field
+import os
 
 from services import attachment_service, email_parser
 from services import gmail_service as gmail_api
@@ -137,18 +138,14 @@ mcp = FastMCP(
 )
 
 # HELPER
-
 @asynccontextmanager
 async def authenticated_user_context():
     """
-    Resolve authenticated account identity and client timezone.
-
-    The email identifies the Google account.
-    The timezone comes from the MCP client's X-Timezone header.
+    Resolve the authenticated Google account and activate
+    the client timezone for this request.
     """
 
     email = await get_authenticated_user_email()
-
     timezone_name = get_client_timezone_name()
 
     timezone_token = set_user_timezone(timezone_name)
@@ -161,7 +158,6 @@ async def authenticated_user_context():
 
     finally:
         reset_user_timezone(timezone_token)
-
 
 # --------------------------------------------------
 # TOOL 1: SEARCH EMAILS
@@ -519,7 +515,7 @@ async def get_email_details(
         async with authenticated_user_context() as user:
             async with get_services() as service:
 
-                raw_message =await gmail_api.get_message(
+                raw_message = await gmail_api.get_message(
                     service,
                     params.message_id,
                     format="full",
@@ -641,7 +637,7 @@ async def get_email_conversation(
 
                     if remaining_body_bytes > 0:
 
-                        raw_message =await gmail_api.get_message(
+                        raw_message = await gmail_api.get_message(
                             service,
                             message_id,
                             format="full",
@@ -855,4 +851,10 @@ async def get_attachment(
 # --------------------------------------------------
 
 if __name__ == "__main__":
-    mcp.run()
+    port = int(os.getenv("PORT", "8000"))
+
+    mcp.run(
+        transport="http",
+        host="0.0.0.0",
+        port=port,
+    )

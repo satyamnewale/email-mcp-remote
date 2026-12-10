@@ -24,9 +24,11 @@ async def get_gmail_credentials() -> str:
     return access_token.token
 
 
+
 async def get_authenticated_user_email() -> str:
     """
-    Retrieve the email address of the authenticated Google account.
+    Retrieve the verified email address of the authenticated
+    Google account.
     """
 
     access_token = await get_gmail_credentials()
@@ -49,12 +51,17 @@ async def get_authenticated_user_email() -> str:
 
     email = user_data.get("email")
 
-    if not email or not user_data.get("email_verified", False):
+    if not isinstance(email, str) or not email.strip():
         raise PermissionError(
-            "Unable to verify the authenticated Google account email."
+            "Google did not return an authenticated email address."
         )
 
-    return email
+    if user_data.get("email_verified") is not True:
+        raise PermissionError(
+            "The authenticated Google email address is not verified."
+        )
+
+    return email.strip()
 
 
 async def get_gmail_service() -> AsyncClient:
