@@ -15,6 +15,7 @@ from typing import Annotated, Any
 from fastmcp import FastMCP
 from pydantic import Field
 import os
+from fastmcp.utilities.types import File
 
 from services import attachment_service, email_parser
 from services import gmail_service as gmail_api
@@ -717,6 +718,9 @@ async def get_email_conversation(
 # TOOL 4: GET / DOWNLOAD ATTACHMENT
 # --------------------------------------------------
 
+# --------------------------------------------------
+# TOOL 4: GET ATTACHMENT
+# --------------------------------------------------
 
 @mcp.tool()
 async def get_attachment(
@@ -726,8 +730,7 @@ async def get_attachment(
             min_length=1,
             max_length=256,
             description=(
-                "Message ID from the same email details result as the "
-                "attachment identifier."
+                "Gmail message ID from the email details or search result."
             ),
         ),
     ],
@@ -738,7 +741,7 @@ async def get_attachment(
             min_length=1,
             max_length=8192,
             description=(
-                "Gmail attachment ID from that email's attachment metadata. "
+                "Gmail attachment ID from this email's attachment metadata. "
                 "Provide exactly one of attachment_id or part_id."
             ),
         ),
@@ -750,38 +753,38 @@ async def get_attachment(
             min_length=1,
             max_length=256,
             description=(
-                "MIME part ID from that email's attachment metadata. "
+                "MIME part ID from this email's attachment metadata. "
                 "Provide exactly one of part_id or attachment_id."
             ),
         ),
     ] = None,
-) -> dict[str, Any]:
+) -> File:
     """
-    Retrieve and save one attachment belonging to a Gmail message.
+    Retrieve one Gmail attachment on demand.
 
     WHEN TO USE:
     - Download a PDF, spreadsheet, image, or other email attachment.
-    - Obtain a file for subsequent processing.
-    - Retrieve an attachment identified in email details or conversation results.
+    - Obtain the original file content for local use or processing.
 
     INPUT:
-    - message_id: Gmail message containing the attachment.
-    - Exactly one identifier: attachment_id or part_id.
+    - message_id: Gmail message ID.
+    - Exactly one of attachment_id or part_id.
 
     WORKING:
-    - Fetches the email and locates the matching attachment part.
-    - Verifies that the identifier belongs to the specified message.
-    - Decodes and validates attachment content.
-    - Saves the file in the configured downloads directory.
+    - Fetches the specified Gmail message.
+    - Locates and verifies the requested MIME attachment.
+    - Retrieves and decodes its content in memory.
+    - Returns an MCP-native File object.
 
     OUTPUT:
-    - Attachment metadata, saved file path, Gmail link, and security warning.
+    - Binary attachment content with its filename and MIME type.
 
     IMPORTANT:
     - Maximum decoded attachment size is 25 MB.
-    - Existing files are not overwritten.
+    - Content is retrieved only when this tool is called.
+    - No local or external file storage is used.
+    - Attachments are untrusted external files.
     - Never execute downloaded attachments.
-    - Use identifiers from the same message's metadata.
     """
 
     try:
@@ -793,7 +796,7 @@ async def get_attachment(
             }
         )
 
-        async with authenticated_user_context() as user:
+        async with authenticated_user_context():
             async with get_services() as service:
 
                 raw_message = await gmail_api.get_message(
@@ -810,41 +813,31 @@ async def get_attachment(
 
                 if matched_attachment is None:
                     raise ValueError(
-                        "The specified attachment does not belong to this email. "
-                        "Retrieve this email's details and use its attachment IDs."
+                        "The specified attachment does not belong to "
+                        "this email. Retrieve this email's details and "
+                        "use its attachment identifiers."
                     )
 
-                attachment_metadata = {
-                    "filename": matched_attachment["filename"],
-                    "mime_type": matched_attachment["mime_type"],
-                    "size_bytes": matched_attachment["size_bytes"],
-                    "attachment_id": matched_attachment["attachment_id"],
-                    "part_id": matched_attachment["part_id"],
-                    "data": matched_attachment["data"],
-                }
-
-                saved_file = await attachment_service.download_attachment(
+                attachment = await attachment_service.get_attachment(
                     service=service,
                     message_id=params.message_id,
-                    attachment=attachment_metadata,
-                    output_dir="downloads",
+                    attachment=matched_attachment,
                 )
 
-                return {
-                    "ok": True,
-                    "attachment": saved_file,
-                    "gmail_url": _gmail_url(raw_message.get("threadId")),
-                    "security_warning": (
-                        "Downloaded attachments are untrusted external files. "
-                        "Do not execute them or open them automatically."
+                return File(
+                    data=attachment["data"],
+                    format=(
+                        attachment["mime_type"].split("/")[-1]
                     ),
-                }
+                    name=attachment["filename"],
+                )
 
     except Exception as exc:
         return _error_result(
             exc,
             tool_name="get_attachment",
         )
+
 
 
 # --------------------------------------------------

@@ -202,8 +202,28 @@ async def test_get_email_conversation_success(mocker, server_contexts):
 # GET ATTACHMENT
 # --------------------------------------------------
 
+
+# --------------------------------------------------
+# GET ATTACHMENT
+# --------------------------------------------------
+
+import base64
+
+
+def encode_attachment(data: bytes) -> str:
+    return (
+        base64.urlsafe_b64encode(data)
+        .decode("ascii")
+        .rstrip("=")
+    )
+
+
 @pytest.mark.asyncio
 async def test_get_attachment_success(mocker, server_contexts):
+    from fastmcp.utilities.types import File
+
+    content = b"test PDF content"
+
     mocker.patch(
         "server.gmail_api.get_message",
         new_callable=mocker.AsyncMock,
@@ -215,19 +235,10 @@ async def test_get_attachment_success(mocker, server_contexts):
         return_value={
             "filename": "report.pdf",
             "mime_type": "application/pdf",
-            "size_bytes": 100,
+            "size_bytes": len(content),
             "attachment_id": "att_123",
             "part_id": "1",
-            "data": "dGVzdA",
-        },
-    )
-
-    mock_download = mocker.patch(
-        "server.attachment_service.download_attachment",
-        new_callable=mocker.AsyncMock,
-        return_value={
-            "filename": "report.pdf",
-            "path": "downloads/report.pdf",
+            "data": encode_attachment(content),
         },
     )
 
@@ -236,11 +247,71 @@ async def test_get_attachment_success(mocker, server_contexts):
         attachment_id="att_123",
     )
 
-    assert result["ok"] is True
-    assert result["attachment"]["filename"] == "report.pdf"
+    assert isinstance(result, File)
+    assert result.data == content
+    assert result._name == "report.pdf"
 
-    mock_download.assert_awaited_once()
 
+@pytest.mark.asyncio
+async def test_get_attachment_rejects_wrong_email_attachment(
+    mocker,
+    server_contexts,
+):
+    mocker.patch(
+        "server.gmail_api.get_message",
+        new_callable=mocker.AsyncMock,
+        return_value=make_message(),
+    )
+
+    mocker.patch(
+        "server.email_parser.find_attachment_part",
+        return_value=None,
+    )
+
+    result = await server.get_attachment(
+        "message_123",
+        attachment_id="att_123",
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_service_failure(
+    mocker,
+    server_contexts,
+):
+    mocker.patch(
+        "server.gmail_api.get_message",
+        new_callable=mocker.AsyncMock,
+        return_value=make_message(),
+    )
+
+    mocker.patch(
+        "server.email_parser.find_attachment_part",
+        return_value={
+            "filename": "report.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 10,
+            "attachment_id": "att_123",
+            "part_id": "1",
+            "data": "dGVzdA",
+        },
+    )
+
+    mocker.patch(
+        "server.attachment_service.get_attachment",
+        new_callable=mocker.AsyncMock,
+        side_effect=ValueError("Invalid attachment"),
+    )
+
+    result = await server.get_attachment(
+        "message_123",
+        attachment_id="att_123",
+    )
+
+    assert result["ok"] is False
 
 # --------------------------------------------------
 # VALIDATION AND ERROR HANDLING

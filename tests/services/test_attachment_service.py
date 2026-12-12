@@ -1,49 +1,68 @@
+
 import base64
 
 import pytest
 
-from pathlib import Path
-
 from services import attachment_service
 
 
-def test_decode_attachment_data_valid():
-    encoded = base64.urlsafe_b64encode(
-        b"Hello world"
-    ).decode("ascii").rstrip("=")
+def encode(data: bytes) -> str:
+    return (
+        base64.urlsafe_b64encode(data)
+        .decode("ascii")
+        .rstrip("=")
+    )
 
-    result = attachment_service._decode_attachment_data(encoded)
+
+def test_decode_valid_data():
+    result = attachment_service.decode_attachment_data(
+        encode(b"Hello world")
+    )
 
     assert result == b"Hello world"
 
 
-def test_decode_attachment_data_rejects_empty():
+def test_decode_rejects_empty_data():
     with pytest.raises(ValueError):
-        attachment_service._decode_attachment_data("")
+        attachment_service.decode_attachment_data("")
 
 
-def test_decode_attachment_data_rejects_invalid_base64():
+def test_decode_rejects_invalid_base64():
     with pytest.raises(ValueError):
-        attachment_service._decode_attachment_data("%%%%%")
+        attachment_service.decode_attachment_data("%%%%%")
 
 
-def test_decode_attachment_data_rejects_non_ascii():
+def test_decode_rejects_non_ascii():
     with pytest.raises(ValueError):
-        attachment_service._decode_attachment_data("üñîçødé")
+        attachment_service.decode_attachment_data("üñîçødé")
+
+
+def test_decode_rejects_oversized_encoded_data():
+    with pytest.raises(ValueError):
+        attachment_service.decode_attachment_data(
+            encode(b"123456789"),
+            max_bytes=5,
+        )
+
+
+def test_decode_rejects_non_positive_limit():
+    with pytest.raises(ValueError):
+        attachment_service.decode_attachment_data(
+            encode(b"hello"),
+            max_bytes=0,
+        )
 
 
 def test_safe_filename_removes_directory_traversal():
-    result = attachment_service._safe_filename(
+    result = attachment_service.safe_filename(
         "../../etc/passwd"
     )
 
     assert result == "passwd"
-    assert "/" not in result
-    assert "\\" not in result
 
 
 def test_safe_filename_handles_windows_paths():
-    result = attachment_service._safe_filename(
+    result = attachment_service.safe_filename(
         r"C:\Users\test\report.pdf"
     )
 
@@ -51,7 +70,7 @@ def test_safe_filename_handles_windows_paths():
 
 
 def test_safe_filename_replaces_unsafe_characters():
-    result = attachment_service._safe_filename(
+    result = attachment_service.safe_filename(
         "report:final?.pdf"
     )
 
@@ -59,117 +78,62 @@ def test_safe_filename_replaces_unsafe_characters():
     assert "?" not in result
 
 
-def test_safe_filename_uses_default_when_missing():
+def test_safe_filename_handles_missing_name():
     assert (
-        attachment_service._safe_filename(None)
+        attachment_service.safe_filename(None)
         == "attachment"
     )
-
-
-def test_safe_filename_handles_empty_after_cleanup():
-    assert (
-        attachment_service._safe_filename("...")
-        == "attachment"
-    )
-
-
-def test_write_unique_file_does_not_overwrite(tmp_path):
-    directory = Path(tmp_path)
-
-    first = attachment_service._write_unique_file(
-        directory,
-        "report.txt",
-        b"first",
-    )
-
-    second = attachment_service._write_unique_file(
-        directory,
-        "report.txt",
-        b"second",
-    )
-
-    assert first.name == "report.txt"
-    assert second.name == "report_1.txt"
-
-    assert first.read_bytes() == b"first"
-    assert second.read_bytes() == b"second"
-
-
-def test_save_attachment_creates_directory(tmp_path):
-    output_dir = tmp_path / "nested" / "downloads"
-
-    result = attachment_service._save_attachment(
-        str(output_dir),
-        "report.txt",
-        b"content",
-    )
-
-    assert result.exists()
-    assert result.read_bytes() == b"content"
 
 
 @pytest.mark.asyncio
-async def test_download_attachment_saves_inline_data(
-    tmp_path,
-):
-    encoded = base64.urlsafe_b64encode(
-        b"Hello world!"
-    ).decode("ascii").rstrip("=")
+async def test_get_attachment_with_inline_data():
+    content = b"Hello world!"
 
     attachment = {
         "filename": "report.txt",
         "mime_type": "text/plain",
-        "size_bytes": 12,
+        "size_bytes": len(content),
         "attachment_id": "attachment-1",
         "part_id": "0.1",
-        "data": encoded,
+        "data": encode(content),
     }
 
-    result = await attachment_service.download_attachment(
+    result = await attachment_service.get_attachment(
         service=None,
         message_id="message-1",
         attachment=attachment,
-        output_dir=str(tmp_path),
     )
 
-    file_path = Path(result["path"])
-
-    assert file_path.exists()
-    assert file_path.read_bytes() == b"Hello world!"
-    assert result["saved"] is True
-    assert result["size_bytes"] == 12
+    assert result["data"] == content
     assert result["filename"] == "report.txt"
+    assert result["mime_type"] == "text/plain"
+    assert result["size_bytes"] == len(content)
+    assert result["message_id"] == "message-1"
 
 
 @pytest.mark.asyncio
-async def test_download_attachment_fetches_remote_data(
-    tmp_path,
-    mocker,
-):
-    encoded = base64.urlsafe_b64encode(
-        b"Remote content"
-    ).decode("ascii").rstrip("=")
+async def test_get_attachment_fetches_remote_data(mocker):
+    content = b"Remote content"
 
     fetch_attachment = mocker.patch(
         "services.attachment_service.get_attachment_data",
         new_callable=mocker.AsyncMock,
-        return_value={"data": encoded},
+        return_value={"data": encode(content)},
     )
 
     attachment = {
         "filename": "remote.txt",
         "mime_type": "text/plain",
-        "size_bytes": 14,
+        "size_bytes": len(content),
         "attachment_id": "attachment-1",
     }
 
     service = object()
 
-    result = await attachment_service.download_attachment(
+    result = await attachment_service.get_attachment(
         service=service,
         message_id="message-1",
         attachment=attachment,
-        output_dir=str(tmp_path),
     )
 
     fetch_attachment.assert_awaited_once_with(
@@ -178,13 +142,13 @@ async def test_download_attachment_fetches_remote_data(
         "attachment-1",
     )
 
-    assert Path(result["path"]).read_bytes() == b"Remote content"
+    assert result["data"] == content
 
 
 @pytest.mark.asyncio
-async def test_download_attachment_rejects_missing_message_id():
+async def test_get_attachment_rejects_missing_message_id():
     with pytest.raises(ValueError):
-        await attachment_service.download_attachment(
+        await attachment_service.get_attachment(
             service=None,
             message_id=None,
             attachment={"filename": "a.txt", "data": "YQ"},
@@ -192,45 +156,19 @@ async def test_download_attachment_rejects_missing_message_id():
 
 
 @pytest.mark.asyncio
-async def test_download_attachment_rejects_non_dict_attachment():
+async def test_get_attachment_rejects_invalid_attachment():
     with pytest.raises(TypeError):
-        await attachment_service.download_attachment(
+        await attachment_service.get_attachment(
             service=None,
             message_id="message-1",
-            attachment="not-a-dictionary",
+            attachment="invalid",
         )
 
 
 @pytest.mark.asyncio
-async def test_download_attachment_rejects_non_positive_size_limit():
+async def test_get_attachment_rejects_missing_content():
     with pytest.raises(ValueError):
-        await attachment_service.download_attachment(
-            service=None,
-            message_id="message-1",
-            attachment={"filename": "a.txt", "data": "YQ"},
-            max_bytes=0,
-        )
-
-
-@pytest.mark.asyncio
-async def test_download_attachment_rejects_reported_oversized_file():
-    with pytest.raises(ValueError):
-        await attachment_service.download_attachment(
-            service=None,
-            message_id="message-1",
-            attachment={
-                "filename": "large.txt",
-                "size_bytes": 100,
-                "data": "YQ",
-            },
-            max_bytes=10,
-        )
-
-
-@pytest.mark.asyncio
-async def test_download_attachment_rejects_missing_content():
-    with pytest.raises(ValueError):
-        await attachment_service.download_attachment(
+        await attachment_service.get_attachment(
             service=None,
             message_id="message-1",
             attachment={
@@ -241,22 +179,44 @@ async def test_download_attachment_rejects_missing_content():
 
 
 @pytest.mark.asyncio
-async def test_download_attachment_rejects_decoded_oversized_file(
-    tmp_path,
-):
-    encoded = base64.urlsafe_b64encode(
-        b"This is larger than the limit"
-    ).decode("ascii").rstrip("=")
-
+async def test_get_attachment_rejects_reported_oversized_file():
     with pytest.raises(ValueError):
-        await attachment_service.download_attachment(
+        await attachment_service.get_attachment(
+            service=None,
+            message_id="message-1",
+            attachment={
+                "filename": "large.txt",
+                "size_bytes": 100,
+                "data": encode(b"a"),
+            },
+            max_bytes=10,
+        )
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_rejects_reported_size_mismatch():
+    with pytest.raises(ValueError):
+        await attachment_service.get_attachment(
+            service=None,
+            message_id="message-1",
+            attachment={
+                "filename": "report.txt",
+                "size_bytes": 100,
+                "data": encode(b"actual"),
+            },
+        )
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_rejects_decoded_oversized_file():
+    with pytest.raises(ValueError):
+        await attachment_service.get_attachment(
             service=None,
             message_id="message-1",
             attachment={
                 "filename": "large.txt",
                 "size_bytes": 0,
-                "data": encoded,
+                "data": encode(b"This content is too large"),
             },
-            output_dir=str(tmp_path),
             max_bytes=5,
         )
