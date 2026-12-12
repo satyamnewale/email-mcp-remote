@@ -3,6 +3,9 @@ import binascii
 import mimetypes
 from datetime import UTC, datetime
 from html.parser import HTMLParser
+import logging
+
+logger = logging.getLogger(__name__)
 
 from utils.user_timezone import get_user_timezone
 
@@ -508,29 +511,32 @@ def attachments(payload):
     return found_attachments
 
 
+
 def find_attachment_part(
     payload,
     attachment_id=None,
     part_id=None,
 ):
     """
-    Locate one attachment MIME part.
+    Locate an attachment MIME part using either:
+    - Gmail attachmentId
+    - MIME partId
 
-    Supports:
-    - Gmail attachmentId.
-    - MIME partId with inline body data.
+    Returns internal attachment metadata, including inline data.
+    Does not download the attachment.
 
-    Returns internal metadata, including inline data when present.
-    This data should never be exposed in search results.
+    Diagnostic logging intentionally avoids exposing complete attachment IDs.
     """
 
     if (attachment_id is None) == (part_id is None):
-        raise ValueError("Provide exactly one of attachment_id or part_id.")
+        raise ValueError(
+            "Provide exactly one of attachment_id or part_id."
+        )
 
     visited_parts = 0
     matched_attachment = None
 
-    def walk_parts(part, depth):
+    def walk_parts(part, depth=0):
 
         nonlocal visited_parts
         nonlocal matched_attachment
@@ -552,16 +558,47 @@ def find_attachment_part(
         current_attachment_id = body.get("attachmentId")
         current_part_id = part.get("partId")
 
-        # Match only an actual attachment MIME part.
-        is_attachment_part = bool(filename or current_attachment_id)
+        is_attachment_part = bool(
+            filename or current_attachment_id
+        )
 
         if is_attachment_part:
 
-            matches = (
-                current_attachment_id == attachment_id
-                if attachment_id is not None
-                else current_part_id == part_id
-            )
+            if attachment_id is not None:
+
+                exact_match = (
+                    current_attachment_id == attachment_id
+                )
+
+                logger.info(
+                    "Attachment ID comparison: "
+                    "filename=%s part_id=%s "
+                    "requested_length=%s actual_length=%s "
+                    "requested_prefix=%s actual_prefix=%s "
+                    "exact_match=%s",
+                    filename,
+                    current_part_id,
+                    len(attachment_id),
+                    len(current_attachment_id or ""),
+                    attachment_id[:12],
+                    (current_attachment_id or "")[:12],
+                    exact_match,
+                )
+
+                matches = exact_match
+
+            else:
+                matches = current_part_id == part_id
+
+                logger.info(
+                    "MIME part comparison: "
+                    "filename=%s requested_part_id=%s "
+                    "actual_part_id=%s exact_match=%s",
+                    filename,
+                    part_id,
+                    current_part_id,
+                    matches,
+                )
 
             if matches:
 
@@ -577,6 +614,13 @@ def find_attachment_part(
                     "data": body.get("data"),
                 }
 
+                logger.info(
+                    "Attachment MIME part matched: "
+                    "filename=%s part_id=%s",
+                    matched_attachment["filename"],
+                    matched_attachment["part_id"],
+                )
+
                 return
 
         for child in part.get("parts", []):
@@ -586,10 +630,21 @@ def find_attachment_part(
 
             walk_parts(child, depth + 1)
 
-    walk_parts(payload, 0)
+    walk_parts(payload)
+
+    if matched_attachment is None:
+
+        logger.warning(
+            "Attachment lookup failed: "
+            "message payload traversal completed; "
+            "identifier_type=%s identifier_length=%s "
+            "visited_parts=%s",
+            "attachment_id" if attachment_id is not None else "part_id",
+            len(attachment_id or part_id or ""),
+            visited_parts,
+        )
 
     return matched_attachment
-
 
 # --------------------------------------------------
 # 7. PARSE ONE EMAIL

@@ -16,6 +16,8 @@ from fastmcp import FastMCP
 from pydantic import Field
 import os
 from fastmcp.utilities.types import File
+import logging
+logger = logging.getLogger(__name__)
 
 from services import attachment_service, email_parser
 from services import gmail_service as gmail_api
@@ -722,6 +724,7 @@ async def get_email_conversation(
 # TOOL 4: GET ATTACHMENT
 # --------------------------------------------------
 
+
 @mcp.tool()
 async def get_attachment(
     message_id: Annotated[
@@ -729,9 +732,7 @@ async def get_attachment(
         Field(
             min_length=1,
             max_length=256,
-            description=(
-                "Gmail message ID from the email details or search result."
-            ),
+            description="Gmail message ID containing the attachment.",
         ),
     ],
     attachment_id: Annotated[
@@ -762,32 +763,27 @@ async def get_attachment(
     """
     Retrieve one Gmail attachment on demand.
 
-    WHEN TO USE:
-    - Download a PDF, spreadsheet, image, or other email attachment.
-    - Obtain the original file content for local use or processing.
-
     INPUT:
     - message_id: Gmail message ID.
-    - Exactly one of attachment_id or part_id.
+    - attachment_id OR part_id: Exactly one identifier.
 
     WORKING:
-    - Fetches the specified Gmail message.
-    - Locates and verifies the requested MIME attachment.
-    - Retrieves and decodes its content in memory.
-    - Returns an MCP-native File object.
+    - Fetches the complete Gmail message.
+    - Locates the attachment MIME part.
+    - Retrieves the attachment data.
+    - Decodes the data in memory.
+    - Returns an MCP-native File.
 
     OUTPUT:
-    - Binary attachment content with its filename and MIME type.
+    - Original attachment content, filename and MIME type.
 
     IMPORTANT:
     - Maximum decoded attachment size is 25 MB.
-    - Content is retrieved only when this tool is called.
-    - No local or external file storage is used.
-    - Attachments are untrusted external files.
-    - Never execute downloaded attachments.
+    - No persistent file storage is used.
     """
 
     try:
+
         params = GetAttachmentInput.model_validate(
             {
                 "message_id": message_id,
@@ -796,7 +792,20 @@ async def get_attachment(
             }
         )
 
+        logger.info(
+            "get_attachment requested: "
+            "message_id=%s identifier_type=%s identifier_length=%s",
+            params.message_id,
+            (
+                "attachment_id"
+                if params.attachment_id is not None
+                else "part_id"
+            ),
+            len(params.attachment_id or params.part_id or ""),
+        )
+
         async with authenticated_user_context():
+
             async with get_services() as service:
 
                 raw_message = await gmail_api.get_message(
@@ -805,17 +814,22 @@ async def get_attachment(
                     format="full",
                 )
 
-                matched_attachment = email_parser.find_attachment_part(
-                    raw_message.get("payload", {}),
-                    attachment_id=params.attachment_id,
-                    part_id=params.part_id,
+                payload = raw_message.get("payload", {})
+
+                matched_attachment = (
+                    email_parser.find_attachment_part(
+                        payload,
+                        attachment_id=params.attachment_id,
+                        part_id=params.part_id,
+                    )
                 )
 
                 if matched_attachment is None:
+
                     raise ValueError(
-                        "The specified attachment does not belong to "
-                        "this email. Retrieve this email's details and "
-                        "use its attachment identifiers."
+                        "The specified attachment does not belong "
+                        "to this email. Retrieve this email's details "
+                        "and use its attachment identifiers."
                     )
 
                 attachment = await attachment_service.get_attachment(
@@ -824,21 +838,31 @@ async def get_attachment(
                     attachment=matched_attachment,
                 )
 
+                logger.info(
+                    "Attachment retrieved successfully: "
+                    "filename=%s mime_type=%s size_bytes=%s",
+                    attachment["filename"],
+                    attachment["mime_type"],
+                    attachment["size_bytes"],
+                )
+
                 return File(
                     data=attachment["data"],
-                    format=(
-                        attachment["mime_type"].split("/")[-1]
-                    ),
+                    format=attachment["mime_type"].split("/")[-1],
                     name=attachment["filename"],
                 )
 
     except Exception as exc:
+
+        logger.exception(
+            "get_attachment failed for message_id=%s",
+            message_id,
+        )
+
         return _error_result(
             exc,
             tool_name="get_attachment",
         )
-
-
 
 # --------------------------------------------------
 # SERVER ENTRY POINT
