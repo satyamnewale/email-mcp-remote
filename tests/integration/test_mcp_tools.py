@@ -4,8 +4,50 @@ import base64
 from httpx import Request, Response, HTTPStatusError
 import pytest
 import server
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 pytestmark = pytest.mark.integration
+
+def mock_attachment_pipeline(mocker):
+    import server
+
+    storage = mocker.patch(
+        "server.AttachmentStorage"
+    ).return_value
+
+    storage.upload_object = AsyncMock(
+        return_value={
+            "bucket_name": "test-attachment-bucket",
+            "object_key": "attachments/test-uuid",
+            "etag": '"test-etag"',
+            "size_bytes": 16,
+        }
+    )
+
+    metadata_service = mocker.patch(
+        "server.AttachmentMetadataService"
+    )
+
+    metadata_service_instance = (
+        metadata_service.return_value
+    )
+
+    now = datetime.now(UTC)
+
+    metadata_service_instance.create_metadata = AsyncMock(
+        return_value={
+            "id": "test-uuid",
+            "filename": "report.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 16,
+            "status": "ACTIVE",
+            "created_at": now,
+            "expires_at": now + timedelta(hours=24),
+        }
+    )
+
+    return storage, metadata_service_instance
 
 @pytest.fixture
 def server_contexts(mocker):
@@ -209,12 +251,10 @@ def encode_attachment(data: bytes) -> str:
 
 @pytest.mark.asyncio
 async def test_get_attachment_success(mocker, server_contexts):
-    from fastmcp.utilities.types import File
+    from server import get_attachment
 
     content = b"test PDF content"
 
-    # Mock the actual Gmail attachment API call.
-    # Patch where attachment_service uses the imported function.
     mock_fetch = mocker.patch(
         "services.attachment_service.get_attachment_data",
         new_callable=mocker.AsyncMock,
@@ -224,7 +264,9 @@ async def test_get_attachment_success(mocker, server_contexts):
         },
     )
 
-    result = await server.get_attachment(
+    storage, metadata_service = mock_attachment_pipeline(mocker)
+
+    result = await get_attachment(
         "message_123",
         attachment_id="att_123",
         filename="report.pdf",
@@ -232,16 +274,35 @@ async def test_get_attachment_success(mocker, server_contexts):
         size_bytes=len(content),
     )
 
-    assert isinstance(result, File)
-    assert result.data == content
-    assert result._name == "report.pdf"
+    assert isinstance(result, dict)
+    assert result["ok"] is True
 
-    mock_fetch.assert_awaited_once_with(
-        mocker.ANY,
-        "message_123",
-        "att_123",
-    )
+    attachment = result["attachment"]
 
+    assert attachment["id"] == "test-uuid"
+    assert attachment["filename"] == "report.pdf"
+    assert attachment["mime_type"] == "application/pdf"
+    assert attachment["size_bytes"] == len(content)
+    assert attachment["status"] == "ACTIVE"
+
+    assert result["storage"]["provider"] == "aws_s3"
+
+    # Ensure bytes were uploaded internally.
+    upload_kwargs = storage.upload_object.await_args.kwargs
+
+    assert upload_kwargs["file_bytes"] == content
+    assert upload_kwargs["filename"] == "report.pdf"
+
+    # Ensure PostgreSQL metadata was created.
+    metadata_service.create_metadata.assert_awaited_once()
+
+    # Ensure no binary data is exposed in MCP output.
+    assert "data" not in result
+    assert "file" not in result
+    assert "blob" not in result
+
+    mock_fetch.assert_awaited_once()
+    
 
 @pytest.mark.asyncio
 async def test_get_attachment_rejects_invalid_gmail_attachment(

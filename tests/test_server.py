@@ -8,7 +8,48 @@ import pytest
 
 from cryptography.fernet import Fernet
 from httpx import AsyncClient, Response
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
+def mock_attachment_pipeline(mocker):
+    import server
+
+    storage = mocker.patch(
+        "server.AttachmentStorage"
+    ).return_value
+
+    storage.upload_object = AsyncMock(
+        return_value={
+            "bucket_name": "test-attachment-bucket",
+            "object_key": "attachments/test-uuid",
+            "etag": '"test-etag"',
+            "size_bytes": 16,
+        }
+    )
+
+    metadata_service = mocker.patch(
+        "server.AttachmentMetadataService"
+    )
+
+    metadata_service_instance = (
+        metadata_service.return_value
+    )
+
+    now = datetime.now(UTC)
+
+    metadata_service_instance.create_metadata = AsyncMock(
+        return_value={
+            "id": "test-uuid",
+            "filename": "report.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 16,
+            "status": "ACTIVE",
+            "created_at": now,
+            "expires_at": now + timedelta(hours=24),
+        }
+    )
+
+    return storage, metadata_service_instance
 
 # --------------------------------------------------
 # TEST-ONLY ENVIRONMENT
@@ -186,10 +227,8 @@ def mock_encryption_wrapper(mocker):
     )
 
 
-
 @pytest.mark.asyncio
 async def test_get_attachment_uses_direct_gmail_api(mocker):
-
     import server
 
     content = b"test image content"
@@ -254,16 +293,26 @@ async def test_get_attachment_uses_direct_gmail_api(mocker):
     )
 
     # ------------------------------------------
-    # 5. Capture MCP File response
+    # 5. Mock S3 and PostgreSQL pipeline
     # ------------------------------------------
 
-    mock_file = mocker.patch(
-        "server.File",
-        side_effect=lambda **kwargs: SimpleNamespace(**kwargs),
-    )
+    storage, metadata_service = mock_attachment_pipeline(mocker)
+
+    # Return metadata matching the requested attachment.
+    now = datetime.now(UTC)
+
+    metadata_service.create_metadata.return_value = {
+        "id": "test-uuid",
+        "filename": "image.jpg",
+        "mime_type": "image/jpeg",
+        "size_bytes": len(content),
+        "status": "ACTIVE",
+        "created_at": now,
+        "expires_at": now + timedelta(hours=24),
+    }
 
     # ------------------------------------------
-    # 6. Execute tool
+    # 6. Execute MCP tool
     # ------------------------------------------
 
     result = await server.get_attachment(
@@ -275,7 +324,7 @@ async def test_get_attachment_uses_direct_gmail_api(mocker):
     )
 
     # ------------------------------------------
-    # 7. Verify direct attachment retrieval
+    # 7. Verify direct Gmail API retrieval
     # ------------------------------------------
 
     get_message.assert_not_awaited()
@@ -287,12 +336,55 @@ async def test_get_attachment_uses_direct_gmail_api(mocker):
     )
 
     # ------------------------------------------
-    # 8. Verify returned file
+    # 8. Verify S3 upload
     # ------------------------------------------
 
-    mock_file.assert_called_once()
+    storage.upload_object.assert_awaited_once()
 
-    assert result.name == "image.jpg"
-    assert result.format == "jpeg"
-    assert result.data == content
+    upload_kwargs = storage.upload_object.await_args.kwargs
 
+    assert upload_kwargs["file_bytes"] == content
+    assert upload_kwargs["filename"] == "image.jpg"
+    assert upload_kwargs["mime_type"] == "image/jpeg"
+
+    # ------------------------------------------
+    # 9. Verify PostgreSQL metadata persistence
+    # ------------------------------------------
+
+    metadata_service.create_metadata.assert_awaited_once()
+
+    metadata_kwargs = (
+        metadata_service.create_metadata.await_args.kwargs
+    )
+
+    assert metadata_kwargs["user_id"] == "test@example.com"
+    assert metadata_kwargs["message_id"] == "message-123"
+    assert metadata_kwargs["filename"] == "image.jpg"
+    assert metadata_kwargs["mime_type"] == "image/jpeg"
+    assert metadata_kwargs["size_bytes"] == len(content)
+    assert metadata_kwargs["bucket_name"] == "test-attachment-bucket"
+    assert metadata_kwargs["object_key"] == "attachments/test-uuid"
+
+    # ------------------------------------------
+    # 10. Verify metadata-only MCP response
+    # ------------------------------------------
+
+    assert isinstance(result, dict)
+    assert result["ok"] is True
+
+    attachment = result["attachment"]
+
+    assert attachment["id"] == "test-uuid"
+    assert attachment["filename"] == "image.jpg"
+    assert attachment["mime_type"] == "image/jpeg"
+    assert attachment["size_bytes"] == len(content)
+    assert attachment["status"] == "ACTIVE"
+
+    assert result["storage"]["provider"] == "aws_s3"
+    assert result["storage"]["available"] is True
+
+    # No binary content in MCP response.
+    assert "data" not in result
+    assert "file" not in result
+    assert "blob" not in result
+    assert "object_key" not in result

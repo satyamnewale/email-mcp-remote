@@ -36,14 +36,16 @@ class AttachmentRepository:
         mime_type: str,
         size_bytes: int,
         expires_at,
-        bucket_name: str | None = None,
-        object_key: str | None = None,
-        status: str = "PENDING_UPLOAD",
+        bucket_name: str,
+        object_key: str,
+        status: str = "ACTIVE",
     ) -> dict:
-        """Create an attachment metadata record."""
+        """Persist metadata after successful S3 upload."""
 
-        if status not in VALID_STATUSES:
-            raise ValueError("Invalid attachment status.")
+        if status != "ACTIVE":
+            raise ValueError(
+                "A record can only be created as ACTIVE after S3 upload."
+            )
 
         if not user_id or not user_id.strip():
             raise ValueError("user_id is required.")
@@ -51,8 +53,14 @@ class AttachmentRepository:
         if not message_id or not message_id.strip():
             raise ValueError("message_id is required.")
 
+        if not gmail_attachment_id and not part_id:
+            raise ValueError("An attachment identifier is required.")
+
         if size_bytes <= 0:
-            raise ValueError("size_bytes must be greater than zero.")
+            raise ValueError("size_bytes must be positive.")
+
+        if not bucket_name or not object_key:
+            raise ValueError("S3 bucket and object key are required.")
 
         query = """
             INSERT INTO attachments (
@@ -101,13 +109,10 @@ class AttachmentRepository:
         attachment_id: UUID,
         user_id: str,
     ) -> dict | None:
-        """Retrieve one attachment belonging to a user."""
-
         query = """
             SELECT *
             FROM attachments
-            WHERE id = $1
-              AND user_id = $2
+            WHERE id = $1 AND user_id = $2
             LIMIT 1;
         """
 
@@ -126,13 +131,10 @@ class AttachmentRepository:
         message_id: str,
         user_id: str,
     ) -> list[dict]:
-        """List attachments belonging to a user's Gmail message."""
-
         query = """
             SELECT *
             FROM attachments
-            WHERE message_id = $1
-              AND user_id = $2
+            WHERE message_id = $1 AND user_id = $2
             ORDER BY created_at DESC;
         """
 
@@ -152,16 +154,13 @@ class AttachmentRepository:
         user_id: str,
         status: str,
     ) -> dict | None:
-        """Update an attachment's lifecycle status."""
-
         if status not in VALID_STATUSES:
             raise ValueError("Invalid attachment status.")
 
         query = """
             UPDATE attachments
             SET status = $3
-            WHERE id = $1
-              AND user_id = $2
+            WHERE id = $1 AND user_id = $2
             RETURNING *;
         """
 
@@ -181,17 +180,9 @@ class AttachmentRepository:
         attachment_id: UUID,
         user_id: str,
     ) -> bool:
-        """
-        Delete metadata belonging to a user.
-
-        This does not delete the S3 object.
-        Object deletion will be implemented in Stage 2/4.
-        """
-
         query = """
             DELETE FROM attachments
-            WHERE id = $1
-              AND user_id = $2
+            WHERE id = $1 AND user_id = $2
             RETURNING id;
         """
 

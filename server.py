@@ -15,7 +15,18 @@ from typing import Annotated, Any
 from fastmcp import FastMCP
 from pydantic import Field
 import os
-from fastmcp.utilities.types import File
+from uuid import uuid4
+
+from services.attachment_metadata_service import (
+    AttachmentMetadataService,
+)
+
+from storage.s3_client import (
+    get_s3_bucket,
+    get_s3_prefix,
+)
+
+from storage.attachment_storage import AttachmentStorage
 import logging
 from database.connection import init_database, close_database
 
@@ -726,6 +737,10 @@ async def get_email_conversation(
 # TOOL 4: GET / DOWNLOAD ATTACHMENT
 # --------------------------------------------------
 
+# --------------------------------------------------
+# TOOL 4: GET ATTACHMENT
+# --------------------------------------------------
+
 @mcp.tool()
 async def get_attachment(
     message_id: Annotated[
@@ -742,10 +757,7 @@ async def get_attachment(
             default=None,
             min_length=1,
             max_length=8192,
-            description=(
-                "Gmail attachment ID from email metadata. "
-                "Gmail validates this ID directly."
-            ),
+            description="Gmail attachment ID from email metadata.",
         ),
     ] = None,
     part_id: Annotated[
@@ -763,7 +775,7 @@ async def get_attachment(
             default=None,
             min_length=1,
             max_length=255,
-            description="Original attachment filename.",
+            description="Original filename, for direct attachment retrieval.",
         ),
     ] = None,
     mime_type: Annotated[
@@ -772,7 +784,7 @@ async def get_attachment(
             default=None,
             min_length=1,
             max_length=127,
-            description="Original attachment MIME type.",
+            description="Original MIME type, for direct attachment retrieval.",
         ),
     ] = None,
     size_bytes: Annotated[
@@ -784,35 +796,42 @@ async def get_attachment(
             description="Expected attachment size in bytes.",
         ),
     ] = None,
-) -> File:
+) -> dict[str, Any]:
     """
-    Retrieve a Gmail attachment using its attachment ID or MIME part ID.
+    Retrieve a Gmail attachment, store it in AWS S3,
+    persist metadata in PostgreSQL and return metadata only.
+
+    WHEN TO USE:
+    - Store an email attachment in cloud storage.
+    - Retrieve an attachment for subsequent download operations.
 
     INPUT:
     - message_id: Gmail message ID.
-    - attachment_id OR part_id: Exactly one identifier.
-    - filename: Optional original filename for attachment_id.
-    - mime_type: Optional MIME type for attachment_id.
-    - size_bytes: Optional expected size for attachment_id.
+    - Exactly one of attachment_id or part_id.
+    - Optional filename, mime_type and size_bytes for attachment_id.
 
     WORKING:
-    - attachment_id: Calls Gmail Attachments API directly.
-    - part_id: Fetches the message and locates the MIME part.
-    - Decodes Base64URL attachment content.
-    - Enforces attachment size limits.
-    - Returns an MCP-native File.
+    - Retrieves the attachment from Gmail.
+    - Decodes and validates its contents.
+    - Uploads the bytes to AWS S3.
+    - Persists the S3 location and metadata in PostgreSQL.
+    - Deletes the S3 object if metadata persistence fails.
 
     OUTPUT:
-    - Original attachment bytes, filename and MIME type.
+    - Attachment UUID, filename, MIME type, size, status and expiry.
+    - Storage provider information.
 
     IMPORTANT:
-    - Maximum decoded attachment size is 25 MB.
-    - No persistent file storage is used.
-    - Gmail validates attachment ownership.
+    - Maximum attachment size is 25 MiB.
+    - Binary data is never returned in MCP output.
+    - Attachment ownership is derived from the authenticated user.
+    - Metadata becomes ACTIVE only after the S3 upload succeeds.
     """
 
-    try:
+    uploaded_object_key = None
+    uploaded = False
 
+    try:
         params = GetAttachmentInput.model_validate(
             {
                 "message_id": message_id,
@@ -824,33 +843,18 @@ async def get_attachment(
             }
         )
 
-        identifier_type = (
-            "attachment_id"
-            if params.attachment_id is not None
-            else "part_id"
-        )
-
-        logger.info(
-            "get_attachment requested: "
-            "message_id=%s identifier_type=%s identifier_length=%s",
-            params.message_id,
-            identifier_type,
-            len(params.attachment_id or params.part_id or ""),
-        )
-
-        async with authenticated_user_context():
+        async with authenticated_user_context() as user:
+            user_id = user["email"].strip().lower()
 
             async with get_services() as service:
 
+                # --------------------------------------------------
+                # 1. RETRIEVE GMAIL ATTACHMENT METADATA
+                # --------------------------------------------------
+
                 if params.attachment_id is not None:
-
-                    # Direct Gmail attachment retrieval.
-                    # No second message lookup or local ID comparison.
-
                     attachment_metadata = {
-                        "filename": (
-                            params.filename or "attachment"
-                        ),
+                        "filename": params.filename or "attachment",
                         "mime_type": (
                             params.mime_type
                             or "application/octet-stream"
@@ -862,20 +866,15 @@ async def get_attachment(
                     }
 
                 else:
-
-                    # Preserve the existing MIME part workflow.
-
                     raw_message = await gmail_api.get_message(
                         service,
                         params.message_id,
                         format="full",
                     )
 
-                    payload = raw_message.get("payload", {})
-
                     attachment_metadata = (
                         email_parser.find_attachment_part(
-                            payload,
+                            raw_message.get("payload", {}),
                             part_id=params.part_id,
                         )
                     )
@@ -886,27 +885,114 @@ async def get_attachment(
                             "belong to this email."
                         )
 
+                # --------------------------------------------------
+                # 2. DECODE AND VALIDATE ATTACHMENT
+                # --------------------------------------------------
+
                 attachment = await attachment_service.get_attachment(
                     service=service,
                     message_id=params.message_id,
                     attachment=attachment_metadata,
                 )
 
-                logger.info(
-                    "Attachment retrieved successfully: "
-                    "filename=%s mime_type=%s size_bytes=%s",
-                    attachment["filename"],
-                    attachment["mime_type"],
-                    attachment["size_bytes"],
+                # --------------------------------------------------
+                # 3. GENERATE UNIQUE STORAGE IDENTIFIER
+                # --------------------------------------------------
+
+                attachment_record_id = uuid4()
+
+                object_key = (
+                    f"{get_s3_prefix()}"
+                    f"{attachment_record_id.hex}"
                 )
 
-                return File(
-                    data=attachment["data"],
-                    format=attachment["mime_type"].split("/")[-1],
-                    name=attachment["filename"],
+                uploaded_object_key = object_key
+
+                # --------------------------------------------------
+                # 4. UPLOAD ATTACHMENT TO AWS S3
+                # --------------------------------------------------
+
+                storage = AttachmentStorage()
+
+                s3_result = await storage.upload_object(
+                    object_key=object_key,
+                    file_bytes=attachment["data"],
+                    filename=attachment["filename"],
+                    mime_type=attachment["mime_type"],
                 )
+
+                uploaded = True
+
+                # --------------------------------------------------
+                # 5. PERSIST METADATA IN POSTGRESQL
+                # --------------------------------------------------
+
+                metadata_service = AttachmentMetadataService(
+                    storage=storage,
+                )
+
+                record = await metadata_service.create_metadata(
+                    attachment_record_id=attachment_record_id,
+                    user_id=user_id,
+                    message_id=params.message_id,
+                    gmail_attachment_id=attachment.get(
+                        "attachment_id"
+                    ),
+                    part_id=attachment.get("part_id"),
+                    filename=attachment["filename"],
+                    mime_type=attachment["mime_type"],
+                    size_bytes=attachment["size_bytes"],
+                    bucket_name=s3_result["bucket_name"],
+                    object_key=s3_result["object_key"],
+                )
+
+                logger.info(
+                    "Attachment stored successfully: "
+                    "attachment_id=%s size_bytes=%s",
+                    str(record["id"]),
+                    record["size_bytes"],
+                )
+
+                # --------------------------------------------------
+                # 6. RETURN METADATA ONLY
+                # --------------------------------------------------
+
+                return {
+                    "ok": True,
+                    "attachment": {
+                        "id": str(record["id"]),
+                        "filename": record["filename"],
+                        "mime_type": record["mime_type"],
+                        "size_bytes": record["size_bytes"],
+                        "status": record["status"],
+                        "created_at": record["created_at"].isoformat(),
+                        "expires_at": record["expires_at"].isoformat(),
+                    },
+                    "storage": {
+                        "provider": "aws_s3",
+                        "available": True,
+                    },
+                }
 
     except Exception as exc:
+
+        # --------------------------------------------------
+        # COMPENSATING ACTION
+        # --------------------------------------------------
+
+        if uploaded and uploaded_object_key:
+            try:
+                storage = AttachmentStorage()
+
+                await storage.delete_object(
+                    object_key=uploaded_object_key,
+                )
+
+            except Exception:
+                logger.exception(
+                    "Failed to clean up orphaned S3 object: %s",
+                    uploaded_object_key,
+                )
 
         logger.exception(
             "get_attachment failed for message_id=%s",
