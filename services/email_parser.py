@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 from html.parser import HTMLParser
 import logging
 
+import hashlib
+
 logger = logging.getLogger(__name__)
 
 from utils.user_timezone import get_user_timezone
@@ -511,21 +513,17 @@ def attachments(payload):
     return found_attachments
 
 
-
 def find_attachment_part(
     payload,
     attachment_id=None,
     part_id=None,
 ):
     """
-    Locate an attachment MIME part using either:
-    - Gmail attachmentId
-    - MIME partId
+    Locate an attachment MIME part using either Gmail attachmentId
+    or MIME partId.
 
     Returns internal attachment metadata, including inline data.
     Does not download the attachment.
-
-    Diagnostic logging intentionally avoids exposing complete attachment IDs.
     """
 
     if (attachment_id is None) == (part_id is None):
@@ -536,10 +534,13 @@ def find_attachment_part(
     visited_parts = 0
     matched_attachment = None
 
-    def walk_parts(part, depth=0):
+    requested_hash = (
+        hashlib.sha256(attachment_id.encode()).hexdigest()[:12]
+        if attachment_id else None
+    )
 
-        nonlocal visited_parts
-        nonlocal matched_attachment
+    def walk_parts(part, depth=0):
+        nonlocal visited_parts, matched_attachment
 
         if matched_attachment is not None:
             return
@@ -565,23 +566,29 @@ def find_attachment_part(
         if is_attachment_part:
 
             if attachment_id is not None:
-
                 exact_match = (
                     current_attachment_id == attachment_id
                 )
 
-                logger.info(
-                    "Attachment ID comparison: "
+                current_hash = (
+                    hashlib.sha256(
+                        current_attachment_id.encode()
+                    ).hexdigest()[:12]
+                    if current_attachment_id else None
+                )
+
+                logger.warning(
+                    "Attachment ID comparison | "
                     "filename=%s part_id=%s "
                     "requested_length=%s actual_length=%s "
-                    "requested_prefix=%s actual_prefix=%s "
+                    "requested_hash=%s actual_hash=%s "
                     "exact_match=%s",
                     filename,
                     current_part_id,
                     len(attachment_id),
                     len(current_attachment_id or ""),
-                    attachment_id[:12],
-                    (current_attachment_id or "")[:12],
+                    requested_hash,
+                    current_hash,
                     exact_match,
                 )
 
@@ -591,7 +598,7 @@ def find_attachment_part(
                 matches = current_part_id == part_id
 
                 logger.info(
-                    "MIME part comparison: "
+                    "MIME part comparison | "
                     "filename=%s requested_part_id=%s "
                     "actual_part_id=%s exact_match=%s",
                     filename,
@@ -601,7 +608,6 @@ def find_attachment_part(
                 )
 
             if matches:
-
                 matched_attachment = {
                     "filename": filename or "unnamed_attachment",
                     "mime_type": normalize_mime_type(
@@ -624,7 +630,6 @@ def find_attachment_part(
                 return
 
         for child in part.get("parts", []):
-
             if matched_attachment is not None:
                 return
 
@@ -633,10 +638,8 @@ def find_attachment_part(
     walk_parts(payload)
 
     if matched_attachment is None:
-
         logger.warning(
-            "Attachment lookup failed: "
-            "message payload traversal completed; "
+            "Attachment lookup failed | "
             "identifier_type=%s identifier_length=%s "
             "visited_parts=%s",
             "attachment_id" if attachment_id is not None else "part_id",
@@ -645,6 +648,7 @@ def find_attachment_part(
         )
 
     return matched_attachment
+
 
 # --------------------------------------------------
 # 7. PARSE ONE EMAIL
