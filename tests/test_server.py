@@ -3,7 +3,7 @@ import os
 import base64
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
-
+from contextlib import asynccontextmanager
 import pytest
 
 from cryptography.fernet import Fernet
@@ -184,3 +184,115 @@ def mock_encryption_wrapper(mocker):
     return mocker.patch(
         "storage.oauth_storage.FernetEncryptionWrapper"
     )
+
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_uses_direct_gmail_api(mocker):
+
+    import server
+
+    content = b"test image content"
+
+    encoded = (
+        base64.urlsafe_b64encode(content)
+        .decode("ascii")
+        .rstrip("=")
+    )
+
+    mock_service = MagicMock()
+
+    # ------------------------------------------
+    # 1. Mock authenticated user context
+    # ------------------------------------------
+
+    @asynccontextmanager
+    async def fake_authenticated_user_context():
+        yield {
+            "email": "test@example.com",
+            "timezone": "UTC",
+        }
+
+    mocker.patch(
+        "server.authenticated_user_context",
+        fake_authenticated_user_context,
+    )
+
+    # ------------------------------------------
+    # 2. Mock Gmail service context
+    # ------------------------------------------
+
+    @asynccontextmanager
+    async def fake_get_services():
+        yield mock_service
+
+    mocker.patch(
+        "server.get_services",
+        fake_get_services,
+    )
+
+    # ------------------------------------------
+    # 3. Ensure message lookup is not used
+    # ------------------------------------------
+
+    get_message = mocker.patch(
+        "server.gmail_api.get_message",
+        new_callable=AsyncMock,
+    )
+
+    # ------------------------------------------
+    # 4. Mock direct Gmail attachment endpoint
+    # ------------------------------------------
+
+    fetch_attachment = mocker.patch(
+        "services.attachment_service.get_attachment_data",
+        new_callable=AsyncMock,
+        return_value={
+            "data": encoded,
+            "size": len(content),
+        },
+    )
+
+    # ------------------------------------------
+    # 5. Capture MCP File response
+    # ------------------------------------------
+
+    mock_file = mocker.patch(
+        "server.File",
+        side_effect=lambda **kwargs: SimpleNamespace(**kwargs),
+    )
+
+    # ------------------------------------------
+    # 6. Execute tool
+    # ------------------------------------------
+
+    result = await server.get_attachment(
+        message_id="message-123",
+        attachment_id="attachment-123",
+        filename="image.jpg",
+        mime_type="image/jpeg",
+        size_bytes=len(content),
+    )
+
+    # ------------------------------------------
+    # 7. Verify direct attachment retrieval
+    # ------------------------------------------
+
+    get_message.assert_not_awaited()
+
+    fetch_attachment.assert_awaited_once_with(
+        mock_service,
+        "message-123",
+        "attachment-123",
+    )
+
+    # ------------------------------------------
+    # 8. Verify returned file
+    # ------------------------------------------
+
+    mock_file.assert_called_once()
+
+    assert result.name == "image.jpg"
+    assert result.format == "jpeg"
+    assert result.data == content
+

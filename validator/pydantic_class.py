@@ -453,7 +453,7 @@ class GetAttachmentInput(BaseModel):
         max_length=8192,
         description=(
             "Gmail attachment ID obtained from email metadata. "
-            "Provide this OR part_id, not both."
+            "Gmail validates this ID directly when downloading."
         ),
     )
 
@@ -463,32 +463,56 @@ class GetAttachmentInput(BaseModel):
         max_length=256,
         description=(
             "MIME part ID obtained from email metadata. "
-            "Provide this OR attachment_id, not both."
+            "Used to locate an attachment within the Gmail message."
         ),
     )
 
-    @field_validator("message_id")
+    filename: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=255,
+        description=(
+            "Original attachment filename from email metadata. "
+            "Optional when attachment_id is provided."
+        ),
+    )
+
+    mime_type: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=127,
+        description=(
+            "Original MIME type from email metadata, "
+            "for example image/jpeg or application/pdf."
+        ),
+    )
+
+    size_bytes: int | None = Field(
+        default=None,
+        ge=0,
+        le=25 * 1024 * 1024,
+        description="Expected attachment size in bytes.",
+    )
+
+    @field_validator(
+        "message_id",
+        "attachment_id",
+        "part_id",
+        "filename",
+        "mime_type",
+    )
     @classmethod
-    def validate_message_id(cls, value):
-
-        value = value.strip()
-
-        if not value:
-            raise ValueError("message_id cannot be empty.")
-
-        return value
-
-    @field_validator("attachment_id", "part_id")
-    @classmethod
-    def validate_attachment_identifiers(cls, value):
-
+    def validate_strings(cls, value):
         if value is None:
             return None
 
         value = value.strip()
 
         if not value:
-            raise ValueError("Attachment identifier cannot be empty.")
+            raise ValueError("Value cannot be empty.")
+
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError("Control characters are not allowed.")
 
         return value
 
@@ -496,6 +520,19 @@ class GetAttachmentInput(BaseModel):
     def validate_exactly_one_identifier(self):
 
         if (self.attachment_id is None) == (self.part_id is None):
-            raise ValueError("Provide exactly one of attachment_id or part_id.")
+            raise ValueError(
+                "Provide exactly one of attachment_id or part_id."
+            )
+
+        if self.part_id is not None:
+            if (
+                self.filename is not None
+                or self.mime_type is not None
+                or self.size_bytes is not None
+            ):
+                raise ValueError(
+                    "filename, mime_type and size_bytes are "
+                    "supported only with attachment_id."
+                )
 
         return self

@@ -726,11 +726,6 @@ async def get_email_conversation(
 # TOOL 4: GET / DOWNLOAD ATTACHMENT
 # --------------------------------------------------
 
-# --------------------------------------------------
-# TOOL 4: GET ATTACHMENT
-# --------------------------------------------------
-
-
 @mcp.tool()
 async def get_attachment(
     message_id: Annotated[
@@ -748,8 +743,8 @@ async def get_attachment(
             min_length=1,
             max_length=8192,
             description=(
-                "Gmail attachment ID from this email's attachment metadata. "
-                "Provide exactly one of attachment_id or part_id."
+                "Gmail attachment ID from email metadata. "
+                "Gmail validates this ID directly."
             ),
         ),
     ] = None,
@@ -759,33 +754,61 @@ async def get_attachment(
             default=None,
             min_length=1,
             max_length=256,
-            description=(
-                "MIME part ID from this email's attachment metadata. "
-                "Provide exactly one of part_id or attachment_id."
-            ),
+            description="MIME part ID from email metadata.",
+        ),
+    ] = None,
+    filename: Annotated[
+        str | None,
+        Field(
+            default=None,
+            min_length=1,
+            max_length=255,
+            description="Original attachment filename.",
+        ),
+    ] = None,
+    mime_type: Annotated[
+        str | None,
+        Field(
+            default=None,
+            min_length=1,
+            max_length=127,
+            description="Original attachment MIME type.",
+        ),
+    ] = None,
+    size_bytes: Annotated[
+        int | None,
+        Field(
+            default=None,
+            ge=0,
+            le=25 * 1024 * 1024,
+            description="Expected attachment size in bytes.",
         ),
     ] = None,
 ) -> File:
     """
-    Retrieve one Gmail attachment on demand.
+    Retrieve a Gmail attachment using its attachment ID or MIME part ID.
 
     INPUT:
     - message_id: Gmail message ID.
     - attachment_id OR part_id: Exactly one identifier.
+    - filename: Optional original filename for attachment_id.
+    - mime_type: Optional MIME type for attachment_id.
+    - size_bytes: Optional expected size for attachment_id.
 
     WORKING:
-    - Fetches the complete Gmail message.
-    - Locates the attachment MIME part.
-    - Retrieves the attachment data.
-    - Decodes the data in memory.
+    - attachment_id: Calls Gmail Attachments API directly.
+    - part_id: Fetches the message and locates the MIME part.
+    - Decodes Base64URL attachment content.
+    - Enforces attachment size limits.
     - Returns an MCP-native File.
 
     OUTPUT:
-    - Original attachment content, filename and MIME type.
+    - Original attachment bytes, filename and MIME type.
 
     IMPORTANT:
     - Maximum decoded attachment size is 25 MB.
     - No persistent file storage is used.
+    - Gmail validates attachment ownership.
     """
 
     try:
@@ -795,18 +818,23 @@ async def get_attachment(
                 "message_id": message_id,
                 "attachment_id": attachment_id,
                 "part_id": part_id,
+                "filename": filename,
+                "mime_type": mime_type,
+                "size_bytes": size_bytes,
             }
+        )
+
+        identifier_type = (
+            "attachment_id"
+            if params.attachment_id is not None
+            else "part_id"
         )
 
         logger.info(
             "get_attachment requested: "
             "message_id=%s identifier_type=%s identifier_length=%s",
             params.message_id,
-            (
-                "attachment_id"
-                if params.attachment_id is not None
-                else "part_id"
-            ),
+            identifier_type,
             len(params.attachment_id or params.part_id or ""),
         )
 
@@ -814,34 +842,54 @@ async def get_attachment(
 
             async with get_services() as service:
 
-                raw_message = await gmail_api.get_message(
-                    service,
-                    params.message_id,
-                    format="full",
-                )
+                if params.attachment_id is not None:
 
-                payload = raw_message.get("payload", {})
+                    # Direct Gmail attachment retrieval.
+                    # No second message lookup or local ID comparison.
 
-                matched_attachment = (
-                    email_parser.find_attachment_part(
-                        payload,
-                        attachment_id=params.attachment_id,
-                        part_id=params.part_id,
+                    attachment_metadata = {
+                        "filename": (
+                            params.filename or "attachment"
+                        ),
+                        "mime_type": (
+                            params.mime_type
+                            or "application/octet-stream"
+                        ),
+                        "size_bytes": params.size_bytes,
+                        "attachment_id": params.attachment_id,
+                        "part_id": None,
+                        "data": None,
+                    }
+
+                else:
+
+                    # Preserve the existing MIME part workflow.
+
+                    raw_message = await gmail_api.get_message(
+                        service,
+                        params.message_id,
+                        format="full",
                     )
-                )
 
-                if matched_attachment is None:
+                    payload = raw_message.get("payload", {})
 
-                    raise ValueError(
-                        "The specified attachment does not belong "
-                        "to this email. Retrieve this email's details "
-                        "and use its attachment identifiers."
+                    attachment_metadata = (
+                        email_parser.find_attachment_part(
+                            payload,
+                            part_id=params.part_id,
+                        )
                     )
+
+                    if attachment_metadata is None:
+                        raise ValueError(
+                            "The specified MIME part does not "
+                            "belong to this email."
+                        )
 
                 attachment = await attachment_service.get_attachment(
                     service=service,
                     message_id=params.message_id,
-                    attachment=matched_attachment,
+                    attachment=attachment_metadata,
                 )
 
                 logger.info(

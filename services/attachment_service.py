@@ -86,7 +86,11 @@ async def get_attachment(
     """
     Retrieve and decode a Gmail attachment entirely in memory.
 
-    No local files or persistent storage are created.
+    Supports:
+    - Inline MIME attachment data.
+    - Remote Gmail attachment IDs.
+
+    No persistent file storage is created.
     """
 
     if not message_id:
@@ -126,11 +130,13 @@ async def get_attachment(
             f"Attachment exceeds the {max_bytes}-byte size limit."
         )
 
-    # Gmail can include inline data or a separate attachment ID.
+    # Retrieve attachment content.
     if inline_data:
+
         encoded_data = inline_data
 
     elif attachment_id:
+
         response = await get_attachment_data(
             service,
             message_id,
@@ -139,7 +145,35 @@ async def get_attachment(
 
         encoded_data = response.get("data", "")
 
+        # Gmail also reports the actual attachment size.
+        api_size = response.get("size")
+
+        if api_size is not None:
+
+            try:
+                api_size = int(api_size)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "Invalid size returned by Gmail."
+                ) from exc
+
+            if api_size < 0 or api_size > max_bytes:
+                raise ValueError(
+                    "Gmail attachment exceeds the permitted size limit."
+                )
+
+            if (
+                reported_size is not None
+                and reported_size != api_size
+            ):
+                raise ValueError(
+                    "Attachment size does not match Gmail metadata."
+                )
+
+            reported_size = api_size
+
     else:
+
         raise ValueError(
             "Attachment has neither inline data nor an attachment_id."
         )
